@@ -20,5 +20,5 @@ window.APP_CONFIG = {
 
   // [2] 한국 책 정보를 잘 찾으려면 카카오 REST API 키를 넣으세요. (무료)
   //     비워 두면 Google Books로만 찾아요. (국내 책은 못 찾을 때가 많아요)
-  kakaoRestKey: ""
+  kakaoRestKey: "e5b7926fc95afa12cc8bc8aa14f76979"
 };
