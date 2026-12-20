@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d9402b">
+<title>책발자국</title>
+<meta name="description" content="가족 프로필별 독서기록 앱. 한글책·영어책 책장, 영어 집중듣기 기록, 도서관 빌릴 책 목록, 바코드 스캔과 통계.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <button id="profileBtn" class="pchip" data-act="pickProfile" aria-label="프로필 바꾸기"></button>
+  <h1>책발자국</h1>
+  <span id="syncDot" class="sync-dot"></span>
+</header>
+
+<main>
+  <section id="view-home" class="view"></section>
+  <section id="view-library" class="view" hidden></section>
+  <section id="view-stats" class="view" hidden></section>
+  <section id="view-settings" class="view" hidden></section>
+</main>
+
+<nav class="tabs">
+  <button data-view="home" class="on">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5"/><path d="M8 7h7"/></svg>
+    기록
+  </button>
+  <button data-view="library">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h4v18H4zM10 3h4v18h-4z"/><path d="m16 4.5 3.8-1 2.7 16.4-3.8 1z"/></svg>
+    책장
+  </button>
+  <button data-act="scan" class="scan" aria-label="바코드 스캔">
+    <span class="scan-ring">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3"/><path d="M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
+    </span>
+    스캔
+  </button>
+  <button data-view="stats">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+    통계
+  </button>
+  <button data-view="settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M17 4.5a3.5 3.5 0 0 1 0 7M19 14.8c1.4.9 2.2 2.6 2.5 5.2"/></svg>
+    가족
+  </button>
+</nav>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-body" id="sheetBody" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="scanner" class="scanner" hidden>
+  <video id="video" playsinline muted></video>
+  <div class="frame"><i></i></div>
+  <p class="hint" id="scanHint">책 뒷면 바코드를 네모 안에 맞춰 주세요</p>
+  <div class="scanbar">
+    <button data-act="closeScan">닫기</button>
+    <button data-act="torch" id="torchBtn" hidden>플래시</button>
+    <button data-act="typeIsbn">번호 직접 입력</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status"></div>
+
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

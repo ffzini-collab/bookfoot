@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 가족 코드(12자리)를 아는 앱 사용자만 그 가족의 기록을 읽고 쓸 수 있어요.
+    match /families/{family}/{col}/{doc} {
+      allow read, write: if request.auth != null
+        && family.size() == 12
+        && col in ['profiles', 'books', 'reads', 'wishes', 'challenges'];
+    }
+  }
+}
