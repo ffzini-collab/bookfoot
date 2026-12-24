@@ -103,8 +103,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.6';
-const BUILD = 'bookfoot-v10'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.7';
+const BUILD = 'bookfoot-v11'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -162,8 +162,9 @@ function findLoose({ isbn, title, authors, publisher, lang }, onlyNoIsbn = false
 }
 
 /* ---------- 진행 상황 (읽는 중 / 듣는 중) ---------- */
-function progressOf(bookId, profileId, kind) {
-  const rs = [...state.reads.values()].filter(r => r.bookId === bookId && r.profileId === profileId && kindOf(r) === kind).sort(byDate);
+// upto: 이 기록보다 앞선 것만 봄 (기록을 고칠 때)
+function progressOf(bookId, profileId, kind, upto = null) {
+  const rs = [...state.reads.values()].filter(r => r.bookId === bookId && r.profileId === profileId && kindOf(r) === kind && (!upto || (r.id !== upto.id && byDate(r, upto) < 0))).sort(byDate);
   const last = rs[rs.length - 1];
   if (!last || isDone(last)) return null;
   return { lastPage: +last.toPage || 0, date: last.date };
@@ -513,7 +514,7 @@ function videoForm(r) {
       <button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
   </form>`;
 }
-/* 시간 입력칸. pfx: 'vf'(영상) | 'ad'(책 화면) | 'nb'(새 책) */
+/* 시간 입력칸. pfx: 'vf'(영상) | 'ad'(책 화면) | 'nb'(새 책) | 'er'(기록 고치기) */
 function durHtml(pfx, minutes) {
   const t = +minutes || 0;
   return `<div class="dur"><input id="${pfx}H" type="number" inputmode="numeric" min="0" max="24" value="${Math.floor(t / 60) || ''}" placeholder="0" aria-label="시간"><span>시간</span>
@@ -1567,10 +1568,10 @@ addEventListener('popstate', () => { closeParty(true); closeScanner(true); close
 
 /* ---------- 기록 입력칸 (읽는 중/완료 · 쪽수) ---------- */
 // pfx: 'ad'(책 화면) | 'nb'(새 책)
-function recFieldsHtml(pfx, { who, kind, status, lang, showDate = true }) {
+function recFieldsHtml(pfx, { who, kind, status, lang, showDate = true, date = '', minutes = 0 }) {
   return `
     ${showDate ? `<div class="two">
-      <label>날짜<input type="date" id="${pfx}Date" value="${pfx === 'nb' ? takePreset() : today()}" max="${today()}"></label>
+      <label>날짜<input type="date" id="${pfx}Date" value="${esc(date || (pfx === 'nb' ? takePreset() : today()))}" max="${today()}"></label>
       <label>누가<select id="${pfx}Who">${profileOptions(who)}</select></label></div>` : ''}
     <div id="${pfx}KindBox"${lang === 'en' ? '' : ' hidden'}>${radios(pfx + 'Kind', [['read', '읽기'], ['listen', '집중듣기']], kind)}</div>
     ${radios(pfx + 'Status', [['reading', kind === 'listen' ? '듣는 중' : '읽는 중'], ['done', '완료']], status)}
@@ -1578,7 +1579,7 @@ function recFieldsHtml(pfx, { who, kind, status, lang, showDate = true }) {
     <div class="prange"><input id="${pfx}From" type="number" inputmode="numeric" min="1" placeholder="부터">
       <span>~</span><input id="${pfx}To" type="number" inputmode="numeric" min="1" placeholder="까지"><span>쪽</span><b id="${pfx}Sum"></b></div>
     <label>걸린 시간 (선택)</label>
-    ${durHtml(pfx)}`;
+    ${durHtml(pfx, minutes)}`;
 }
 // 누가·종류·상태가 바뀌면 쪽 칸을 다시 채움 (직접 고친 값은 그대로 두고 저장)
 function prefillRec(pfx, bookId) {
@@ -1633,6 +1634,48 @@ function saveRecord(pfx, bookId) {
   store.put('reads', rec);
   return rec;
 }
+/* 저장한 책 기록 고치기 */
+const isWhole = r => !!r.whole || (r.status == null && r.pages == null && r.toPage == null); // 쪽 없이 '완료'한 기록
+function readEditForm(r) {
+  const b = state.books.get(r.bookId), lang = bookLang(b);
+  return `<h2>기록 고치기</h2>
+  <p class="note">${esc(b?.title || '(삭제된 책)')}</p>
+  <form id="readForm" class="addread" data-id="${esc(r.id)}">
+    ${recFieldsHtml('er', { who: r.profileId, kind: kindOf(r), status: isDone(r) ? 'done' : 'reading', lang, date: r.date, minutes: r.minutes })}
+    <div class="btns"><button type="button" class="danger" data-act="delRead" data-id="${esc(r.id)}">삭제</button>
+      <button type="button" class="ghost" data-act="book" data-id="${esc(r.bookId)}">취소</button><button class="primary">저장</button></div>
+  </form>`;
+}
+function openReadEdit(id) {
+  const r = state.reads.get(id); if (!r) return;
+  openSheet(readEditForm(r)); $('#sheetBody').scrollTop = 0;
+  $('#erFrom').value = r.fromPage || ''; $('#erTo').value = r.toPage || '';
+  $('#erHint').textContent = r.toPage ? '' : pagesOf(r) ? `지금은 ${pagesOf(r)}쪽으로 세고 있어요. 그대로면 비워 두세요` : '모르면 비워 두세요';
+  sumRec('er'); durTotal('er');
+}
+function saveReadEdit(id) {
+  const old = state.reads.get(id); if (!old) { toast('이미 지워진 기록이에요'); closeSheet(); return; }
+  const b = state.books.get(old.bookId), who = $('#erWho').value, date = $('#erDate').value || old.date;
+  const kind = bookLang(b) === 'en' ? (radioVal('erKind') || 'read') : kindOf(old);
+  const status = radioVal('erStatus') || 'done', minutes = durTotal('er');
+  let from = num($('#erFrom').value), to = num($('#erTo').value);
+  const pr = progressOf(old.bookId, who, kind, { ...old, date });
+  if (status === 'reading' && !to) { toast('어디까지 봤는지 끝 쪽을 적어 주세요'); $('#erTo').focus(); return; }
+  if (to && !from) from = pr ? pr.lastPage + 1 : 1;
+  if (from && !to) { toast('끝 쪽도 적어 주세요'); $('#erTo').focus(); return; }
+  if (from && to && to < from) { toast('끝 쪽이 시작 쪽보다 작아요'); return; }
+  if (minutes > 24 * 60) { toast('하루 24시간을 넘을 수 없어요'); $('#erH').focus(); return; }
+  const { fromPage, toPage, pages, whole, minutes: _, ...rest } = old;
+  const rec = { ...rest, profileId: who, date, kind, status };
+  if (to) { rec.fromPage = from; rec.toPage = to; rec.pages = to - from + 1; }
+  else if (isWhole(old)) rec.whole = true;
+  else if (!toPage) rec.pages = pages || 0; // 쪽 범위 없이 저장돼 있던 값은 그대로
+  else if (!pr) rec.whole = true; // 쪽을 지우면 처음부터 끝까지 읽은 것으로
+  else rec.pages = 0;
+  if (minutes) rec.minutes = minutes;
+  state.cal.sel = date; state.cal.month = date.slice(0, 7);
+  store.put('reads', rec); openBook(old.bookId, { kind }); render(); toast('기록을 고쳤어요');
+}
 function recToast(rec) {
   const p = state.profiles.get(rec.profileId); const v = rec.kind === 'listen' ? '집중듣기' : '읽기', min = rec.minutes ? ` · ${fmtMin(rec.minutes)}` : '';
   if (rec.status === 'reading') return `${p?.name}님 ${v} ${rec.toPage}쪽까지 기록했어요${min}`;
@@ -1683,9 +1726,10 @@ function openBook(id, opts = {}) {
         <button class="primary">기록하기</button>
       </form>
       <h3>기록 (전체 ${rs.length}건)</h3>
+      ${rs.length ? '<p class="note">기록을 누르면 날짜·쪽수·시간을 고칠 수 있어요.</p>' : ''}
       ${groups.length ? groups.map(({ p, list }) => `
         <div class="who"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)} · ${list.length}건 ${starsMini(ratingOf(b, p.id))}</div>
-        <ul class="dates">${list.map(r => `<li class="${kindOf(r) === 'listen' && lang === 'en' ? 'ls' : ''}${isDone(r) ? '' : ' ing'}">${fmtShort(r.date)} · ${kindOf(r) === 'listen' && lang === 'en' && isDone(r) ? '듣기 ' : ''}${esc(recLabel(r))}<button data-act="delRead" data-id="${esc(r.id)}" aria-label="이 기록 지우기">×</button></li>`).join('')}</ul>`).join('')
+        <ul class="dates">${list.map(r => `<li class="${kindOf(r) === 'listen' && lang === 'en' ? 'ls' : ''}${isDone(r) ? '' : ' ing'}"><button class="ed" data-act="editRead" data-id="${esc(r.id)}" aria-label="이 기록 고치기">${fmtShort(r.date)} · ${kindOf(r) === 'listen' && lang === 'en' && isDone(r) ? '듣기 ' : ''}${esc(recLabel(r))}</button><button data-act="delRead" data-id="${esc(r.id)}" aria-label="이 기록 지우기">×</button></li>`).join('')}</ul>`).join('')
         : '<p class="note">아직 기록이 없어요.</p>'}
       <div class="btns">
         <button class="ghost" data-act="toggleOwned" data-id="${esc(id)}">${b.owned ? '책장에서 빼기' : '우리집 책장에 넣기'}</button>
@@ -2034,18 +2078,15 @@ function pasteSheet() {
    1) 주 카메라(초점 맞는 카메라)를 고르고 고해상도로 받음  2) 연속 초점 + 기본 2배 확대(가까이 대지 않아도 됨)
    3) 화면을 누르면 그 자리에 초점  4) 가운데 띠 영역을 잘라서 인식 (전체 화면과 번갈아)
    5) 그래도 안 되면 폰 기본 카메라로 사진을 찍어 읽기 */
-const scan = { stream: null, track: null, caps: {}, timer: 0, tipT: 0, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0, detect: null, cams: [], flip: false, found: false };
+const scan = { stream: null, track: null, caps: {}, timer: 0, tipT: 0, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0, detect: null, cams: [], flip: false, found: false, run: 0, loop: 0, starting: false };
 const scv = document.createElement('canvas');
 const scx = scv.getContext('2d', { willReadFrequently: true });
 
-async function makeDetector() {
-  if ('BarcodeDetector' in window) {
-    try {
-      const f = await BarcodeDetector.getSupportedFormats();
-      if (f.includes('ean_13')) { const d = new BarcodeDetector({ formats: ['ean_13'] }); return async src => (await d.detect(src)).map(x => x.rawValue); }
-    } catch { }
-  }
-  if (!window.ZXing) await loadScript(LIB.zxing);
+// 대답이 안 오는 일이 있어서 기다리는 시간을 정해 둠 (검은 화면에서 멈추지 않게)
+const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error('시간 초과'), { name: 'TimeoutError' })), ms))]);
+const wait = ms => new Promise(ok => setTimeout(ok, ms));
+async function zxingDetector() {
+  if (!window.ZXing) await within(loadScript(LIB.zxing), 15000);
   const hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
   hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
@@ -2055,6 +2096,24 @@ async function makeDetector() {
     catch { return []; }
   };
 }
+async function makeDetector() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const f = await within(BarcodeDetector.getSupportedFormats(), 2500);
+      if (f.includes('ean_13')) {
+        const d = new BarcodeDetector({ formats: ['ean_13'] }); let bad = 0, other = null;
+        return async src => {
+          if (other) return other(src);
+          try { const r = await within(d.detect(src), 3000); bad = 0; return r.map(x => x.rawValue); }
+          catch { if (++bad >= 3) { bad = 0; other = await zxingDetector(); } return []; } // 폰의 인식 기능이 고장 나 있으면 다른 방법으로
+        };
+      }
+    } catch { }
+  }
+  return zxingDetector();
+}
+let detP = null;
+const getDetector = () => detP ||= makeDetector().then(d => scan.detect = d, e => { detP = null; throw e; });
 // 영상 한 장면을 캔버스로 (full=false면 가운데 띠만)
 function grabFrame(full) {
   const v = $('#video'); const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return null;
@@ -2065,22 +2124,28 @@ function grabFrame(full) {
   scx.drawImage(v, sx, sy, cw, ch, 0, 0, scv.width, scv.height);
   return scv;
 }
-async function scanLoop() {
-  if (!scan.stream) return;
+function startLoop() { clearTimeout(scan.timer); scanLoop(++scan.loop); }
+async function scanLoop(n) {
+  if (n !== scan.loop || !scan.stream || !scan.detect) return;
   scan.flip = !scan.flip;
   const c = grabFrame(scan.flip);
   if (c) { try { for (const code of await scan.detect(c)) if (handleCode(code)) return; } catch { } }
-  if (scan.stream) scan.timer = setTimeout(scanLoop, 110);
+  if (scan.stream && n === scan.loop) scan.timer = setTimeout(() => scanLoop(n), 110);
 }
 function stopStream() { scan.stream?.getTracks().forEach(t => t.stop()); scan.stream = null; scan.track = null; }
 async function startCamera(deviceId) {
   stopStream();
   const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
   const video = deviceId ? { ...size, deviceId: { exact: deviceId } } : { ...size, facingMode: { ideal: 'environment' } };
-  scan.stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-  scan.track = scan.stream.getVideoTracks()[0];
-  const v = $('#video'); v.srcObject = scan.stream; await v.play().catch(() => { });
-  await tuneTrack();
+  const run = scan.run, st = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  if (run !== scan.run) { st.getTracks().forEach(t => t.stop()); throw Object.assign(new Error('닫힘'), { name: 'Stale' }); } // 기다리는 사이 닫았거나 다시 켬
+  stopStream(); // 겹쳐 켜진 것이 있으면 정리
+  scan.stream = st; scan.track = st.getVideoTracks()[0];
+  const v = $('#video'); v.srcObject = st;
+  await within(v.play(), 4000).catch(() => { });
+  for (let i = 0; i < 30 && !v.videoWidth && run === scan.run; i++) await wait(100);
+  if (!v.videoWidth && run === scan.run) throw Object.assign(new Error('화면이 안 나옴'), { name: 'NoFrame' });
+  await within(tuneTrack(), 3000).catch(() => { });
 }
 async function backCams() {
   const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
@@ -2126,50 +2191,95 @@ function scanTip() {
     $('#scanHint').innerHTML = '잘 안 읽히나요?<br><small>책을 15~20cm 떨어뜨리고 <b>확대</b>를 올리거나 화면을 눌러 초점을 맞춰 보세요. 그래도 안 되면 <b>사진으로 찍기</b>를 눌러 주세요.</small>';
   }, 7000);
 }
+const RETRY = '<br><button type="button" class="retry" data-act="retryCam">카메라 다시 켜기</button>';
+const camError = e => (({
+  NotAllowedError: '카메라 권한이 필요해요. 주소창 왼쪽 아이콘(홈 화면 앱은 앱 아이콘을 길게 눌러 앱 정보) → 권한에서 카메라를 허용해 주세요.',
+  NotFoundError: '카메라를 찾을 수 없어요.',
+  NotReadableError: '다른 앱이 카메라를 쓰고 있는 것 같아요. 그 앱을 닫고 다시 켜 주세요.',
+  NoFrame: '카메라는 켜졌는데 화면이 나오지 않아요.'
+})[e.name] || '카메라를 열 수 없어요.') + '<br><small>안 되면 <b>사진으로 찍기</b>를 써 주세요.</small>' + RETRY;
 async function openScanner(mode = 'record') {
   if (!cur()) { toast('먼저 프로필을 만들어 주세요'); return; }
   closeSheet(true);
   Object.assign(scan, { mode, seen: new Set(), last: 0, added: 0, bad: '', found: false, torch: false });
   $('#scanner').hidden = false; $('#scanner').classList.toggle('shelf', mode === 'shelf'); pushModal();
-  const hint = $('#scanHint');
-  hint.textContent = '카메라를 켜는 중…'; $('#torchBtn').hidden = true; $('#camBtn').hidden = true; $('#zoomBox').hidden = true;
-  $('[data-act=typeIsbn]').hidden = mode === 'shelf';
+  await beginCamera();
+}
+// 카메라 켜기. 어디서 막히든 안내와 '다시 켜기' 버튼이 나오게 함. quiet: 안내 문구를 바꾸지 않음
+async function beginCamera(quiet = false) {
+  const run = ++scan.run, live = () => run === scan.run && !$('#scanner').hidden;
+  const hint = $('#scanHint'), say = html => { if (live()) hint.innerHTML = html; };
+  scan.starting = true; clearTimeout(scan.tipT);
+  if (!quiet) say('카메라를 켜는 중…');
+  const slow = setTimeout(() => { quiet = false; say('카메라가 아직 안 켜졌어요.<br><small>카메라 사용을 묻는 창이 떠 있으면 <b>허용</b>을 눌러 주세요.</small>' + RETRY); }, 7000);
   try {
+    $('#torchBtn').hidden = true; $('#camBtn').hidden = true; $('#zoomBox').hidden = true;
+    $('[data-act=typeIsbn]').hidden = scan.mode === 'shelf';
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('nocam');
-    scan.detect ||= await makeDetector();
+    const det = getDetector(); det.catch(() => { }); // 카메라를 먼저 켜고, 읽는 기능은 그동안 준비
     const saved = LS.get('bf-cam', null);
-    try { await startCamera(saved); } catch (e) { if (saved) { LS.del('bf-cam'); await startCamera(null); } else throw e; }
-    if ($('#scanner').hidden) { stopStream(); return; }
+    try { await startCamera(saved); }
+    catch (e) { if (!saved || e.name === 'Stale' || e.name === 'NotAllowedError') throw e; LS.del('bf-cam'); await startCamera(null); }
     // 카메라가 여러 개면 주 카메라(Android: "camera2 0")로 바꾸기. 초광각 카메라는 가까이 초점이 안 맞음
-    scan.cams = await backCams().catch(() => []);
-    if (!saved && scan.cams.length > 1) {
+    scan.cams = await within(backCams(), 3000).catch(() => []);
+    if (!live()) return;
+    if (!LS.get('bf-cam', null) && scan.cams.length > 1) {
       const curId = scan.track?.getSettings?.().deviceId;
       const main = scan.cams.find(c => /camera2 0\b|camera 0\b/i.test(c.label));
-      if (main && main.deviceId !== curId) await startCamera(main.deviceId).catch(() => { });
+      if (main && main.deviceId !== curId) await startCamera(main.deviceId).catch(e => { if (e.name === 'Stale') throw e; return startCamera(null); });
     }
+    clearTimeout(slow); if (!live()) return;
     $('#camBtn').hidden = scan.cams.length < 2;
-    hint.textContent = mode === 'shelf' ? '책 바코드를 차례로 비추세요. 찍히는 대로 책장에 담겨요.' : '바코드를 가운데 띠 안에 맞춰 주세요';
-    scanTip(); scanLoop();
+    if (!scan.detect) {
+      say('바코드 읽기를 준비하는 중…');
+      try { await det; } catch { say('바코드 읽는 기능을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.<br><small><b>번호 입력</b>으로도 찾을 수 있어요.</small>' + RETRY); return; }
+      if (!live()) return;
+    }
+    if (!quiet) say(scan.mode === 'shelf' ? '책 바코드를 차례로 비추세요. 찍히는 대로 책장에 담겨요.' : '바코드를 가운데 띠 안에 맞춰 주세요');
+    scanTip(); startLoop(); checkDark(run);
   } catch (e) {
-    console.error(e);
-    hint.innerHTML = (e.name === 'NotAllowedError' ? '카메라 권한이 필요해요. 주소창 왼쪽 아이콘 → 권한에서 카메라를 허용해 주세요.'
-      : '카메라를 열 수 없어요.') + '<br><small><b>사진으로 찍기</b>나 <b>번호 입력</b>을 써 주세요.</small>';
-  }
+    clearTimeout(slow); if (e.name === 'Stale' || !live()) return;
+    console.error(e); stopStream(); say(camError(e));
+  } finally { clearTimeout(slow); if (run === scan.run) scan.starting = false; }
+}
+// 켜졌는데 화면이 새까마면 알려 줌 (다른 렌즈가 골라졌거나 가려진 경우)
+async function checkDark(run) {
+  await wait(2500);
+  const v = $('#video'); if (run !== scan.run || !scan.stream || scan.found || !v.videoWidth) return;
+  const c = document.createElement('canvas'); c.width = c.height = 16;
+  const x = c.getContext('2d'); x.drawImage(v, 0, 0, 16, 16);
+  const d = x.getImageData(0, 0, 16, 16).data; let top = 0;
+  for (let i = 0; i < d.length; i += 4) top = Math.max(top, d[i], d[i + 1], d[i + 2]);
+  if (top > 24) return;
+  clearTimeout(scan.tipT);
+  $('#scanHint').innerHTML = `화면이 너무 어두워요.<br><small>렌즈가 가려졌는지 보고, 그대로면 ${scan.cams.length > 1 ? '<b>카메라 바꾸기</b>나 ' : ''}아래 버튼을 눌러 주세요.</small>` + RETRY;
+}
+// 다른 앱이나 기본 카메라에 다녀오면 카메라가 꺼져 있을 수 있어 다시 켬
+async function reviveCamera() {
+  const run = scan.run;
+  if (document.hidden || $('#scanner').hidden || scan.starting) return;
+  if (scan.track?.readyState === 'live' && scan.track.muted) await wait(1500);
+  if (run !== scan.run || document.hidden || $('#scanner').hidden || scan.starting || !scan.track) return;
+  if (scan.track.readyState === 'ended' || scan.track.muted) await beginCamera(true);
 }
 async function switchCam() {
-  if (scan.cams.length < 2) return;
+  if (scan.cams.length < 2 || scan.starting) return;
   const curId = scan.track?.getSettings?.().deviceId;
   const i = scan.cams.findIndex(c => c.deviceId === curId);
-  const next = scan.cams[(i + 1) % scan.cams.length];
+  const next = scan.cams[(i + 1) % scan.cams.length], run = ++scan.run; scan.starting = true;
   try { await startCamera(next.deviceId); LS.set('bf-cam', next.deviceId); toast(`카메라 ${scan.cams.indexOf(next) + 1} / ${scan.cams.length}`); }
-  catch { toast('이 카메라는 열 수 없어요'); }
-  if (!scan.timer || !scan.stream) scanLoop();
+  catch (e) {
+    if (e.name === 'Stale') return;
+    toast('이 카메라는 열 수 없어요'); await startCamera(curId).catch(x => { if (x.name !== 'Stale') $('#scanHint').innerHTML = camError(x); });
+  } finally { if (run === scan.run) scan.starting = false; }
+  if (run !== scan.run) return;
+  startLoop(); checkDark(run);
 }
 // 폰 기본 카메라로 찍은 사진에서 읽기 (초점이 잘 맞음)
 async function decodePhoto(file) {
   const hint = $('#scanHint'); hint.textContent = '사진에서 바코드를 찾는 중…';
   try {
-    scan.detect ||= await makeDetector();
+    await getDetector();
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
     const tries = [[0, 1600], [0, 1000], [90, 1600], [0, 2400]];
     for (const [rot, maxSide] of tries) {
@@ -2181,12 +2291,12 @@ async function decodePhoto(file) {
       if (code) {
         if (scan.mode === 'shelf') { scan.seen.delete(code); scan.last = 0; }
         handleCode(code);
-        if (scan.mode === 'shelf' && scan.track?.readyState === 'ended') { await startCamera(scan.track.getSettings?.().deviceId).catch(() => { }); scanLoop(); }
-        return;
+        reviveCamera(); return;
       }
     }
     hint.innerHTML = '사진에서 책 바코드를 못 찾았어요.<br><small>바코드가 화면에 크고 선명하게 나오게 다시 찍어 주세요.</small>';
   } catch (e) { console.error(e); hint.textContent = '사진을 읽지 못했어요. 다시 찍어 주세요.'; }
+  reviveCamera();
 }
 function handleCode(raw) {
   if ($('#scanner').hidden) return true;
@@ -2231,7 +2341,7 @@ async function shelfAddIsbn(isbn) {
 }
 function closeScanner(fromPop, keepHistory) {
   if ($('#scanner').hidden) return;
-  clearTimeout(scan.timer); clearTimeout(scan.tipT); scan.timer = 0;
+  clearTimeout(scan.timer); clearTimeout(scan.tipT); scan.timer = 0; scan.run++; scan.loop++; scan.starting = false;
   stopStream(); scan.torch = false;
   $('#video').srcObject = null; $('#scanner').hidden = true;
   if (scan.mode === 'shelf' && scan.added) toast(`책장에 ${scan.added}권 담았어요`);
@@ -2271,6 +2381,7 @@ document.addEventListener('click', async e => {
       btn.classList.toggle('on', scan.torch); break;
     }
     case 'switchCam': switchCam(); break;
+    case 'retryCam': beginCamera(); break;
     case 'photo': $('#photoIn').click(); break;
     case 'manual': openNewBook('', 'record'); break;
     // 영어영상
@@ -2316,9 +2427,10 @@ document.addEventListener('click', async e => {
     case 'more': state.homeLimit += 60; renderHomeList(); break;
     case 'homeMode': state.homeMode = btn.dataset.v; render(); break;
     case 'homeType': state.homeType = btn.dataset.v; state.homeLimit = 60; render(); break;
+    case 'editRead': openReadEdit(id); break;
     case 'delRead': {
       const r = state.reads.get(id); if (!r) break;
-      if (confirm(`${fmtDate(r.date)} ${isVideo(r) ? '영어영상 ' : ''}기록(${recLabel(r)})을 지울까요?`)) { store.del('reads', id); if ($('#videoForm')) closeSheet(); render(); }
+      if (confirm(`${fmtDate(r.date)} ${isVideo(r) ? '영어영상 ' : ''}기록(${recLabel(r)})을 지울까요?`)) { store.del('reads', id); if ($('#videoForm')) closeSheet(); else if ($('#readForm')) openBook(r.bookId); render(); }
       break;
     }
     case 'editBook': openSheet(bookForm({ mode: 'edit', b: state.books.get(id) })); break;
@@ -2541,7 +2653,7 @@ document.addEventListener('click', async e => {
 
 document.addEventListener('submit', e => {
   e.preventDefault();
-  const before = ['bookForm', 'addRead', 'videoForm'].includes(e.target.id) ? achSnap() : null;
+  const before = ['bookForm', 'addRead', 'videoForm', 'readForm'].includes(e.target.id) ? achSnap() : null;
   onSubmit(e.target);
   if (before) celebrate(achDiff(before));
 });
@@ -2607,6 +2719,7 @@ function onSubmit(f) {
     const rec = saveRecord('ad', f.dataset.id);
     if (rec) { setDur('ad', 0); toast(recToast(rec)); render(); prefillRec('ad', f.dataset.id); }
   }
+  if (f.id === 'readForm') saveReadEdit(f.dataset.id);
   if (f.id === 'videoForm') {
     const minutes = durTotal('vf');
     if (!minutes) { toast('시청 시간을 적어 주세요'); $('#vfM').focus(); return; }
@@ -2679,9 +2792,9 @@ document.addEventListener('input', e => {
   if (t.id === 'q') { state.query = t.value; state.homeLimit = 60; renderHomeList(); }
   if (t.id === 'lq') { state.lib.q = t.value; state.lib.limit = 100; renderShelfList(); }
   if (['nbTitle', 'nbAuthors', 'nbPub', 'nbIsbn'].includes(t.id)) { clearTimeout(sameT); sameT = setTimeout(updateSameBox, 250); }
-  if (/^(ad|nb)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
+  if (/^(ad|nb|er)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
   if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
-  if (/^(vf|ad|nb)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
+  if (/^(vf|ad|nb|er)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
   if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : null); }
 });
@@ -2694,6 +2807,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'adWho' && sheetRefresh) { $('#adFrom').value = ''; $('#adTo').value = ''; sheetRefresh(); prefillRec('ad', $('#addRead').dataset.id); }
   if (t.name === 'adKind' || t.name === 'adStatus') prefillRec('ad', $('#addRead')?.dataset.id);
   if (t.name === 'nbKind' || t.name === 'nbStatus' || t.id === 'nbWho') prefillRec('nb', null);
+  if (t.name === 'erKind') { const l = document.querySelector('[data-for="erStatus-reading"]'); if (l) l.textContent = t.value === 'listen' ? '듣는 중' : '읽는 중'; }
   if (t.name === 'wfSel') wfPick(t.value);
   if (t.id === 'libAudio') { state.lib.audio = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
@@ -2727,6 +2841,8 @@ document.addEventListener('change', async e => {
     t.value = '';
   }
 });
+
+document.addEventListener('visibilitychange', reviveCamera);
 
 /* ---------- start ---------- */
 store.loadLocal();
