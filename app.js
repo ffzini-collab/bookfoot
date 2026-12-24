@@ -1,13 +1,19 @@
 // 책발자국 v3 — 가족 독서기록 PWA
 // 데이터
-//   profiles   : 프로필
+//   profiles   : 프로필 { id, name, color, rewards: { [보상id]: 보상 } }
+//                보상 = { id, text, target, metric, type, repeat:'once'|'every', start, claims:[{ id, date, text }],
+//                         ms(누적 단계 보상: start 없이 처음부터 셈), skip(만들 때 이미 지난 횟수), off(목록에서 지움. 받은 내역만 남김), src(지운 챌린지 이름) }
+//                (프로필 안에 넣어서 Firestore 규칙을 바꾸지 않아도 가족끼리 동기화돼요)
 //   books      : 책 { id, isbn, title, authors, publisher, pages(전체 쪽수), cover, lang:'ko'|'en', owned }
 //                같은 제목이라도 저자·출판사가 다르면 다른 책
 //   reads      : 기록 { id, bookId, profileId, date, kind:'read'|'listen', status:'reading'|'done',
 //                       fromPage, toPage, pages, whole }  (whole = 처음부터 끝까지 한 번에 완료)
-//   wishes     : 도서관 빌릴 책
+//   wishes     : 도서관 빌릴 책 { id, profileId, title, authors, publisher, isbn, lang, note, status:'want'|'borrowed'|'done',
+//                borrowedAt, dueAt(반납 예정일), doneAt, way:'direct'|'inter'(직접 대출/상호대차),
+//                areas[](찾은 지역), libs:[{ code, name, area, call, room, home }](소장 도서관), libCode, libName, callNo, room(고른 도서관) }
 //   challenges : 독서 챌린지 { name, unit:'day'|'week'|'month'|'quarter'|'custom', start, end,
-//                              metric:'books'|'pages', target, type:'all'|'ko'|'en'|'listen', profileIds[] }
+//                              metric:'books'|'pages', target, type:'all'|'ko'|'en'|'listen', profileIds[],
+//                              reward(달성 보상), rewardFrom, claims:[{ id, pid, key(기간 시작일), date, text }] }
 
 const CFG = window.APP_CONFIG || {};
 const HAS_FB = !!(CFG.firebase && CFG.firebase.apiKey);
@@ -48,15 +54,33 @@ function pagesOf(r) {
   if (r.whole || (r.status == null && r.pages == null && r.toPage == null)) return +(state.books.get(r.bookId)?.pages) || 0;
   return +r.pages || 0;
 }
-const typeOf = r => bookLang(state.books.get(r.bookId)) === 'ko' ? 'ko' : (kindOf(r) === 'listen' ? 'listen' : 'en');
+const isVideo = r => r.kind === 'video';
+const isBookDone = r => !isVideo(r) && isDone(r);
+const minutesOf = r => isVideo(r) ? (+r.minutes || 0) : 0;
+const typeOf = r => isVideo(r) ? 'video' : bookLang(state.books.get(r.bookId)) === 'ko' ? 'ko' : (kindOf(r) === 'listen' ? 'listen' : 'en');
 const TYPES = {
   ko: { label: '한글책', color: 'var(--red)' },
   en: { label: '영어 읽기', color: 'var(--blue)' },
-  listen: { label: '집중듣기', color: 'var(--sun)' }
+  listen: { label: '집중듣기', color: 'var(--sun)' },
+  video: { label: '영어영상', color: 'var(--violet)' }
 };
+const TYPE_ORDER = ['ko', 'en', 'listen', 'video'];
+const tagCls = ty => ({ ko: 'ko', en: 'en', listen: 'ls', video: 'vd' }[ty]);
+// 시청 시간 표시
+const fmtMin = m => { m = Math.round(+m || 0); const h = Math.floor(m / 60), mm = m % 60; return h ? `${h}시간${mm ? ' ' + mm + '분' : ''}` : `${mm}분`; };
+const fmtMinShort = m => { m = Math.round(+m || 0); return m >= 60 ? `${Math.floor(m / 60)}<em>시간</em>${m % 60 ? ` ${m % 60}<em>분</em>` : ''}` : `${m}<em>분</em>`; };
+// 별점 (책은 가족별 book.ratings[profileId], 영상은 기록마다 rating)
+const ratingOf = (b, pid) => +(b?.ratings?.[pid]) || 0;
+const starsMini = n => n ? `<span class="rate" aria-label="별점 ${n}점">${'★'.repeat(n)}<span>${'★'.repeat(5 - n)}</span></span>` : '';
+function starInput(id, v) {
+  v = +v || 0;
+  return `<div class="stars" data-for="${id}">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-act="star" data-n="${n}" class="${n <= v ? 'on' : ''}" aria-label="${n}점">★</button>`).join('')}
+    <input type="hidden" id="${id}" value="${v || ''}"><span class="snum">${v ? v + '점' : '선택 안 함'}</span></div>`;
+}
 const LANG_LABEL = { ko: '한글책', en: '영어책' };
-const METRIC = { books: { label: '권수', unit: '권' }, pages: { label: '쪽수', unit: '쪽' }, reads: { label: '기록 횟수', unit: '회' } };
-const valueOf = (r, m) => m === 'pages' ? pagesOf(r) : m === 'books' ? (isDone(r) ? 1 : 0) : 1;
+const METRIC = { books: { label: '권수', short: '권수', unit: '권' }, pages: { label: '쪽수', short: '쪽수', unit: '쪽' }, minutes: { label: '영상 시간', short: '시간', unit: '분' }, reads: { label: '기록 횟수', short: '횟수', unit: '회' } };
+const valueOf = (r, m) => m === 'minutes' ? minutesOf(r) : isVideo(r) ? (m === 'reads' ? 1 : 0) : m === 'pages' ? pagesOf(r) : m === 'books' ? (isDone(r) ? 1 : 0) : 1;
+const fmtVal = (v, m) => m === 'minutes' ? fmtMin(v) : v.toLocaleString() + METRIC[m].unit;
 const bookSub = b => [b?.authors, b?.publisher].filter(Boolean).join(' · ');
 // 영어책 레벨: AR 지수(0.0~13.9)
 const normAR = v => { const n = parseFloat(String(v ?? '').replace(/^\s*ar\s*/i, '')); return Number.isFinite(n) && n >= 0 && n < 20 ? Math.round(n * 10) / 10 : null; };
@@ -84,8 +108,9 @@ const state = {
   profiles: new Map(), books: new Map(), reads: new Map(), wishes: new Map(), challenges: new Map(),
   current: LS.get('bf-current', null),
   view: 'home', query: '', homeMode: 'dates', homeType: 'all', homeLimit: 60,
-  lib: { tab: 'shelf', lang: 'ko', q: '', filter: 'all', audio: 'all', limit: 100 },
-  stats: { tab: 'stats', period: 'month', anchor: today(), who: null, type: 'all', metric: 'books', chart: LS.get('bf-chart', 'bar') },
+  cal: { month: today().slice(0, 7), sel: today() }, presetDate: null,
+  lib: { tab: 'shelf', wtab: 'want', lang: 'ko', q: '', filter: 'all', audio: 'all', limit: 100 },
+  stats: { tab: 'stats', period: 'month', anchor: today(), who: null, type: 'all', metric: 'books', chart: LS.get('bf-chart', 'bar'), gotWho: 'all' },
   mode: 'local', loaded: true, sync: '',
 };
 
@@ -271,8 +296,10 @@ function setRadio(name, v) { const r = document.querySelector(`[name=${name}][va
 function chips(act, list, sel) {
   return `<div class="chips">${list.map(([v, l, dot]) => `<button data-act="${act}" data-v="${esc(v)}" class="${sel === v ? 'on' : ''}">${dot ? `<span class="dot" style="background:${esc(dot)}"></span>` : ''}${esc(l)}</button>`).join('')}</div>`;
 }
-const typeChips = (act, sel) => chips(act, [['all', '전체'], ['ko', '한글책', TYPES.ko.color], ['en', '영어 읽기', TYPES.en.color], ['listen', '집중듣기', TYPES.listen.color]], sel);
+const typeChips = (act, sel) => chips(act, [['all', '전체'], ...TYPE_ORDER.map(k => [k, TYPES[k].label, TYPES[k].color])], sel);
+const takePreset = () => { const d = state.presetDate || today(); state.presetDate = null; return d; };
 function recLabel(r) {
+  if (isVideo(r)) return fmtMin(r.minutes);
   const verbIng = kindOf(r) === 'listen' ? '듣는 중' : '읽는 중';
   const range = r.fromPage && r.toPage ? `${r.fromPage}~${r.toPage}쪽` : '';
   if (!isDone(r)) return `${verbIng}${range ? ' · ' + range : ''}`;
@@ -295,6 +322,7 @@ function render() {
   else renderSettings();
   if (fid === 'q' || fid === 'lq') { const q = $('#' + fid); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
   if (sheetRefresh && !$('#sheet').hidden) sheetRefresh();
+  syncDue();
 }
 
 /* ---------- home (기록) ---------- */
@@ -305,25 +333,32 @@ function renderHome() {
   const mine = readsOf(p.id);
   const t = today();
   const month = mine.filter(r => r.date.startsWith(t.slice(0, 7)));
-  const mBooks = month.filter(isDone).length, mPages = month.reduce((s, r) => s + pagesOf(r), 0);
-  const yBooks = mine.filter(r => r.date.startsWith(t.slice(0, 4)) && isDone(r)).length;
-  const by = { ko: 0, en: 0, listen: 0 }; for (const r of month) if (isDone(r)) by[typeOf(r)]++;
+  const mBooks = month.filter(isBookDone).length, mPages = month.reduce((s, r) => s + pagesOf(r), 0);
+  const mMin = month.reduce((s, r) => s + minutesOf(r), 0);
+  const by = { ko: 0, en: 0, listen: 0, video: 0 }; for (const r of month) if (isDone(r)) by[typeOf(r)]++;
   const ing = inProgressList(p.id);
   const chs = activeChallenges().filter(c => c.profileIds.includes(p.id)).slice(0, 3);
+  const rws = homeRewards(p), dues = homeDue();
   el.innerHTML = `
     <div class="hero" style="--pc:${esc(p.color)}">
       <div><small>${esc(p.name)}의 이번 달 완료</small><strong>${mBooks}<em>권</em></strong></div>
       <div class="hs"><b>${mPages.toLocaleString()}</b><span>이번 달 쪽수</span></div>
-      <div class="hs"><b>${yBooks}</b><span>올해 완료</span></div>
-      <div class="split">${Object.entries(TYPES).map(([k, v]) => `<span><i style="background:${k === 'ko' ? '#fff' : v.color}"></i>${v.label} <b>${by[k]}</b></span>`).join('')}</div>
+      <div class="hs"><b>${fmtMinShort(mMin)}</b><span>이번 달 영상</span></div>
+      <div class="split">${TYPE_ORDER.map(k => `<span><i style="background:${k === 'ko' ? '#fff' : TYPES[k].color}"></i>${TYPES[k].label} <b>${by[k]}${k === 'video' ? '회' : '권'}</b></span>`).join('')}</div>
     </div>
+    ${dues ? `<div class="minich">${dues}</div>` : ''}
     ${chs.length ? `<div class="minich">${chs.map(c => miniChallenge(c, p.id)).join('')}</div>` : ''}
+    ${rws.length ? `<div class="minich">${rws.map(miniReward).join('')}</div>` : ''}
     ${ing.length ? `<h3>읽는 중 · 듣는 중</h3><div class="ing">${ing.map(r => {
     const b = state.books.get(r.bookId); const k = kindOf(r); const tot = +b.pages || 0; const pct = tot ? Math.min(100, Math.round(r.toPage / tot * 100)) : 0;
     return `<button class="ingcard" data-act="book" data-id="${esc(b.id)}" data-kind="${k}">${cover(b)}
         <span class="meta"><b>${esc(b.title)}</b><small>${k === 'listen' ? '<span class="tag ls">집중듣기</span>' : ''}${esc(r.toPage || 0)}쪽까지${tot ? ` · ${pct}%` : ''}</small>
         ${tot ? `<span class="pbar"><i style="width:${pct}%"></i></span>` : ''}<small class="go">이어서 기록 ›</small></span></button>`;
   }).join('')}</div>` : ''}
+    <div class="addrow">
+      <button class="addline" data-act="manual">＋ 책 직접 기록</button>
+      <button class="addline vd" data-act="videoAdd">＋ 영어영상 기록</button>
+    </div>
     <div class="tools">
       <input id="q" type="search" placeholder="제목, 저자, 출판사, ISBN 검색" value="${esc(state.query)}" autocomplete="off">
       <div class="seg">
@@ -332,9 +367,23 @@ function renderHome() {
       </div>
     </div>
     ${typeChips('homeType', state.homeType)}
-    <button class="addline" data-act="manual">＋ 바코드 없이 직접 기록</button>
     <div id="homeList"></div>`;
   renderHomeList();
+}
+
+// 기록 한 줄 (책 / 영상)
+function recRow(r, ord = {}) {
+  if (isVideo(r)) {
+    return `<li><button class="row" data-act="video" data-id="${esc(r.id)}"><div class="cv vdcv" aria-hidden="true"><i></i></div>
+      <span class="meta"><b>${esc(r.title || '영어영상')}</b>
+      <small><span class="tag vd">영어영상</span><span class="st done">${esc(fmtMin(r.minutes))}</span>${starsMini(r.rating)}</small>
+      ${r.note ? `<small>${esc(r.note)}</small>` : ''}</span></button></li>`;
+  }
+  const b = state.books.get(r.bookId); const ty = typeOf(r);
+  return `<li><button class="row" data-act="book" data-id="${esc(r.bookId)}" data-kind="${kindOf(r)}">${cover(b)}
+    <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${esc(bookSub(b))}</small>
+    <small>${ty !== 'ko' ? `<span class="tag ${tagCls(ty)}">${TYPES[ty].label}</span>${lvTags(b)}` : ''}<span class="st ${isDone(r) ? 'done' : 'ing'}">${esc(recLabel(r))}</span>${starsMini(ratingOf(b, r.profileId))}</small></span>
+    ${ord[r.id] > 1 ? `<span class="badge ${ty === 'listen' ? 'ls' : 're'}">${ord[r.id]}번째</span>` : ''}</button></li>`;
 }
 
 function renderHomeList() {
@@ -343,47 +392,115 @@ function renderHomeList() {
   const match = r => {
     if (state.homeType !== 'all' && typeOf(r) !== state.homeType) return false;
     if (!q) return true;
+    if (isVideo(r)) return [r.title, r.note].some(v => String(v || '').toLowerCase().includes(q));
     const b = state.books.get(r.bookId) || {};
     return [b.title, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q));
   };
   const sorted = readsOf(p.id).sort(byDate);
-  if (!sorted.length) {
-    box.innerHTML = `<p class="empty">아직 기록이 없어요.<br>아래 <b>스캔</b> 버튼으로 책 바코드를 찍어 보세요.</p>`;
-    return;
-  }
   const ord = {}, cnt = {};
-  for (const r of sorted) if (isDone(r)) { const k = r.bookId + kindOf(r); cnt[k] = (cnt[k] || 0) + 1; ord[r.id] = cnt[k]; }
+  for (const r of sorted) if (isBookDone(r)) { const k = r.bookId + kindOf(r); cnt[k] = (cnt[k] || 0) + 1; ord[r.id] = cnt[k]; }
 
   if (state.homeMode === 'books') {
+    if (!sorted.length) { box.innerHTML = `<p class="empty">아직 기록이 없어요.<br>아래 <b>스캔</b> 버튼으로 책 바코드를 찍어 보세요.</p>`; return; }
     const g = {};
     for (const r of sorted) if (match(r)) {
-      const o = (g[r.bookId] ||= { read: 0, listen: 0, pages: 0, last: '' });
-      if (isDone(r)) o[kindOf(r)]++; o.pages += pagesOf(r); o.last = r.date;
+      const key = isVideo(r) ? 'v:' + (r.title || '영어영상') : r.bookId;
+      const o = (g[key] ||= { read: 0, listen: 0, pages: 0, min: 0, n: 0, last: '' });
+      o.n++; if (isBookDone(r)) o[kindOf(r)]++; o.pages += pagesOf(r); o.min += minutesOf(r); o.last = r.date;
     }
     const arr = Object.entries(g).sort((a, b) => b[1].last.localeCompare(a[1].last));
     box.innerHTML = arr.length ? `<ul class="list">${arr.map(([id, v]) => {
+      if (id.startsWith('v:')) return `<li><div class="row"><div class="cv vdcv" aria-hidden="true"><i></i></div>
+        <span class="meta"><b>${esc(id.slice(2))}</b><small><span class="tag vd">영어영상</span>마지막 ${fmtDate(v.last)}</small></span>
+        <span class="badges"><span class="badge vd">${v.n}회 · ${esc(fmtMin(v.min))}</span></span></div></li>`;
       const b = state.books.get(id);
       return `<li><button class="row" data-act="book" data-id="${esc(id)}">${cover(b)}
-        <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${langTag(bookLang(b))}${lvTags(b)}${esc(bookSub(b))}</small><small>마지막 ${fmtDate(v.last)}${v.pages ? ` · 모두 ${v.pages.toLocaleString()}쪽` : ''}</small></span>
+        <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${langTag(bookLang(b))}${lvTags(b)}${esc(bookSub(b))}</small><small>마지막 ${fmtDate(v.last)}${v.pages ? ` · 모두 ${v.pages.toLocaleString()}쪽` : ''}${starsMini(ratingOf(b, p.id))}</small></span>
         <span class="badges">${v.read ? `<span class="badge${v.read > 1 ? ' re' : ''}">${bookLang(b) === 'en' ? '읽기 ' : ''}완료 ${v.read}</span>` : ''}${v.listen ? `<span class="badge ls">듣기 완료 ${v.listen}</span>` : ''}${!v.read && !v.listen ? '<span class="badge">진행 중</span>' : ''}</span></button></li>`;
     }).join('')}</ul>` : '<p class="empty">해당하는 기록이 없어요.</p>';
     return;
   }
 
-  const list = sorted.reverse().filter(match);
-  if (!list.length) { box.innerHTML = '<p class="empty">해당하는 기록이 없어요.</p>'; return; }
-  let html = '', last = '';
-  for (const r of list.slice(0, state.homeLimit)) {
-    if (r.date !== last) { if (last) html += '</ul>'; html += `<h3 class="day">${fmtDate(r.date)}${r.date === today() ? ' · 오늘' : ''}</h3><ul class="list">`; last = r.date; }
-    const b = state.books.get(r.bookId); const ty = typeOf(r);
-    html += `<li><button class="row" data-act="book" data-id="${esc(r.bookId)}" data-kind="${kindOf(r)}">${cover(b)}
-      <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${esc(bookSub(b))}</small>
-      <small>${ty !== 'ko' ? `<span class="tag ${ty === 'listen' ? 'ls' : 'en'}">${TYPES[ty].label}</span>${lvTags(b)}` : ''}<span class="st ${isDone(r) ? 'done' : 'ing'}">${esc(recLabel(r))}</span></small></span>
-      ${ord[r.id] > 1 ? `<span class="badge ${ty === 'listen' ? 'ls' : 're'}">${ord[r.id]}번째</span>` : ''}</button></li>`;
+  // 검색어가 있으면 결과 목록
+  if (q) {
+    const list = sorted.slice().reverse().filter(match);
+    if (!list.length) { box.innerHTML = '<p class="empty">검색 결과가 없어요.</p>'; return; }
+    let html = `<p class="note">검색 결과 ${list.length}건</p>`, last = '';
+    for (const r of list.slice(0, state.homeLimit)) {
+      if (r.date !== last) { if (last) html += '</ul>'; html += `<h3 class="day">${fmtDate(r.date)}</h3><ul class="list">`; last = r.date; }
+      html += recRow(r, ord);
+    }
+    html += '</ul>';
+    if (list.length > state.homeLimit) html += `<button class="more" data-act="more">더 보기 (${list.length - state.homeLimit}개 남음)</button>`;
+    box.innerHTML = html; return;
   }
-  html += '</ul>';
-  if (list.length > state.homeLimit) html += `<button class="more" data-act="more">더 보기 (${list.length - state.homeLimit}개 남음)</button>`;
-  box.innerHTML = html;
+
+  // 달력 + 고른 날의 기록
+  const list = sorted.filter(match);
+  const C = state.cal, t = today();
+  const day = list.filter(r => r.date === C.sel).sort(byDate);
+  box.innerHTML = calendarHtml(list) + `
+    <div class="dayhead"><h3 class="day">${fmtDate(C.sel)}${C.sel === t ? ' · 오늘' : ''} · ${day.length}건</h3>
+      <div class="dayadd"><button class="ghost sm" data-act="dayBook">＋ 책</button><button class="ghost sm" data-act="dayVideo">＋ 영상</button></div></div>
+    ${day.length ? `<ul class="list">${day.map(r => recRow(r, ord)).join('')}</ul>` : '<p class="note">이 날은 기록이 없어요.</p>'}`;
+}
+
+function calendarHtml(list) {
+  const C = state.cal; const [y, m] = C.month.split('-').map(Number);
+  const lead = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate();
+  const map = {}; for (const r of list) if (r.date.startsWith(C.month)) (map[r.date] ||= new Set()).add(typeOf(r));
+  const t = today();
+  let cells = '';
+  for (let i = 0; i < lead; i++) cells += '<span class="cd blank"></span>';
+  for (let d = 1; d <= days; d++) {
+    const ds = `${C.month}-${pad(d)}`, set = map[ds], wd = (lead + d - 1) % 7;
+    cells += `<button class="cd${ds === C.sel ? ' sel' : ''}${ds === t ? ' today' : ''}${wd === 0 ? ' sun' : wd === 6 ? ' sat' : ''}${ds > t ? ' future' : ''}" data-act="calDay" data-d="${ds}" aria-label="${fmtDate(ds)}${set ? ' 기록 있음' : ''}">
+      <b>${d}</b><span class="dots">${set ? TYPE_ORDER.filter(k => set.has(k)).map(k => `<i style="background:${TYPES[k].color}"></i>`).join('') : ''}</span></button>`;
+  }
+  const nDays = Object.keys(map).length;
+  return `<div class="cal">
+    <div class="calnav"><button data-act="calMove" data-d="-1" aria-label="이전 달">‹</button><b>${y}년 ${m}월</b><button data-act="calMove" data-d="1" aria-label="다음 달">›</button></div>
+    <div class="calgrid">${WD.map((w, i) => `<span class="cw${i === 0 ? ' sun' : i === 6 ? ' sat' : ''}">${w}</span>`).join('')}${cells}</div>
+    <div class="calfoot"><span>기록한 날 <b>${nDays}</b>일</span>
+      <span class="calkey">${TYPE_ORDER.map(k => `<span><i style="background:${TYPES[k].color}"></i>${TYPES[k].label}</span>`).join('')}</span>
+      ${C.month !== t.slice(0, 7) || C.sel !== t ? '<button data-act="calToday">오늘</button>' : ''}</div>
+  </div>`;
+}
+
+/* ---------- 영어영상 ---------- */
+function videoForm(r) {
+  const isNew = !r; r = r || {};
+  const titles = [...new Set([...state.reads.values()].filter(x => isVideo(x) && x.title).sort((a, b) => -byDate(a, b)).map(x => x.title))].slice(0, 40);
+  const h = r.minutes ? Math.floor(r.minutes / 60) : '', m = r.minutes ? r.minutes % 60 : '';
+  return `<h2>${isNew ? '영어영상 기록' : '영어영상 기록 수정'}</h2>
+  <form id="videoForm" data-id="${esc(r.id || '')}">
+    <label>제목 (선택)<input id="vfTitle" list="vfTitles" maxlength="100" value="${esc(r.title || '')}" placeholder="예: Peppa Pig, Octonauts" autocomplete="off"></label>
+    <datalist id="vfTitles">${titles.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="two">
+      <label>날짜<input type="date" id="vfDate" value="${esc(r.date || takePreset())}" max="${today()}"></label>
+      <label>누가<select id="vfWho">${profileOptions(r.profileId || state.current)}</select></label>
+    </div>
+    <label>시청 시간</label>
+    <div class="dur"><input id="vfH" type="number" inputmode="numeric" min="0" max="24" value="${h || ''}" placeholder="0" aria-label="시간"><span>시간</span>
+      <input id="vfM" type="number" inputmode="numeric" min="0" max="600" value="${m === '' ? '' : m}" placeholder="0" aria-label="분"><span>분</span><b id="vfSum"></b></div>
+    <div class="chips quick">${[[10, '+10분'], [20, '+20분'], [30, '+30분'], [60, '+1시간']].map(([n, l]) => `<button type="button" data-act="durAdd" data-m="${n}">${l}</button>`).join('')}
+      <button type="button" data-act="durAdd" data-m="0">지우기</button></div>
+    <label>별점 (선택)</label>${starInput('vfRate', r.rating)}
+    <label>메모 (선택)<input id="vfNote" maxlength="100" value="${esc(r.note || '')}" placeholder="예: 넷플릭스 시즌2 3화, 자막 없이"></label>
+    <div class="btns">${isNew ? '' : `<button type="button" class="danger" data-act="delRead" data-id="${esc(r.id)}">삭제</button>`}
+      <button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
+  </form>`;
+}
+function durTotal() {
+  const h = Math.max(0, parseInt($('#vfH')?.value, 10) || 0), m = Math.max(0, parseInt($('#vfM')?.value, 10) || 0);
+  const t = h * 60 + m; const el = $('#vfSum'); if (el) el.textContent = t ? '= ' + fmtMin(t) : '';
+  return t;
+}
+function setDur(t) { t = Math.max(0, t); $('#vfH').value = Math.floor(t / 60) || ''; $('#vfM').value = t % 60 || (t ? 0 : ''); durTotal(); }
+function openVideo(id) {
+  const r = id ? state.reads.get(id) : null;
+  openSheet(videoForm(r)); durTotal();
+  if (!r) setTimeout(() => $('#vfTitle')?.focus(), 50);
 }
 
 function onboardingHtml() {
@@ -453,7 +570,7 @@ function renderShelfList() {
     <ul class="list">${lim.map(b => {
     const k = c[b.id];
     return `<li><button class="row" data-act="book" data-id="${esc(b.id)}">${cover(b)}
-      <span class="meta"><b>${esc(b.title)}</b><small>${esc(bookSub(b))}${b.pages ? ` · ${b.pages}쪽` : ''}</small>${lvTags(b) ? `<small>${lvTags(b)}</small>` : ''}${b.needsInfo ? '<small class="warn">책 정보를 채워 주세요</small>' : ''}</span>
+      <span class="meta"><b>${esc(b.title)}</b><small>${esc(bookSub(b))}${b.pages ? ` · ${b.pages}쪽` : ''}</small>${lvTags(b) || ratingOf(b, p.id) ? `<small>${lvTags(b)}${starsMini(ratingOf(b, p.id))}</small>` : ''}${b.needsInfo ? '<small class="warn">책 정보를 채워 주세요</small>' : ''}</span>
       <span class="badges">${k ? `${k.read ? `<span class="badge re">읽기 ${k.read}</span>` : ''}${k.listen ? `<span class="badge ls">듣기 ${k.listen}</span>` : ''}${!k.read && !k.listen ? '<span class="badge">진행 중</span>' : ''}` : '<span class="badge">안 읽음</span>'}</span>
     </button></li>`;
   }).join('')}</ul>
@@ -465,37 +582,233 @@ function ownedMatch(w) {
   const b = findLoose({ isbn: w.isbn, title: w.title, authors: w.authors, publisher: w.publisher, lang });
   return b && b.owned ? b : null;
 }
+const WAYS = { direct: '직접 대출', inter: '상호대차' };
+const wishesOf = (pid, st) => [...state.wishes.values()].filter(w => w.profileId === pid && (!st || w.status === st));
+// 반납 예정일. 예전 기록처럼 날짜가 없으면 빌린 날 + 14일로 봄
+const LOAN_DAYS = 14, DUE_BEFORE = 2;
+const dueOf = w => w.dueAt || (w.borrowedAt ? ymd(addDays(parseYmd(w.borrowedAt), LOAN_DAYS)) : '');
+const dueLeft = w => daysBetween(today(), dueOf(w));
+const dueText = n => n > 0 ? `반납 ${n}일 전` : n === 0 ? '오늘 반납' : `${-n}일 연체`;
+const dueSoon = () => [...state.wishes.values()].filter(w => w.status === 'borrowed' && dueOf(w) && state.profiles.has(w.profileId) && dueLeft(w) <= DUE_BEFORE)
+  .sort((a, b) => dueOf(a).localeCompare(dueOf(b)));
+// 구글 캘린더에 '반납 2일 전 오전 9시' 일정 넣기
+function calUrl(w) {
+  const day = ymd(addDays(parseYmd(dueOf(w)), -DUE_BEFORE)).replace(/-/g, '');
+  return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({
+    action: 'TEMPLATE', text: `도서관 책 반납 ${DUE_BEFORE}일 전: ${w.title}`, dates: `${day}T090000/${day}T093000`, ctz: 'Asia/Seoul',
+    details: `반납일 ${fmtDate(dueOf(w))}${w.libName ? ` · ${w.libName}` : ''}`
+  });
+}
 function wishHtml() {
-  const p = cur();
-  const ws = [...state.wishes.values()].filter(w => w.profileId === p.id);
-  const want = ws.filter(w => w.status === 'want').sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  const bor = ws.filter(w => w.status === 'borrowed').sort((a, b) => (a.borrowedAt || '').localeCompare(b.borrowedAt || ''));
-  const done = ws.filter(w => w.status === 'done').sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
+  const p = cur(), T = state.lib.wtab;
+  const want = wishesOf(p.id, 'want').sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const bor = wishesOf(p.id, 'borrowed').sort((a, b) => dueOf(a).localeCompare(dueOf(b)));
+  const done = wishesOf(p.id, 'done').sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
   const row = w => {
-    const own = ownedMatch(w);
-    let acts = '';
-    if (w.status === 'want') acts = `<button class="primary sm" data-act="wishBorrow" data-id="${esc(w.id)}">빌려왔어요</button>`;
-    if (w.status === 'borrowed') acts = `<button class="primary sm" data-act="wishRead" data-id="${esc(w.id)}">기록하기</button><button class="ghost sm" data-act="wishDone" data-id="${esc(w.id)}">반납했어요</button>`;
-    if (w.status === 'done') acts = `<button class="ghost sm" data-act="wishBack" data-id="${esc(w.id)}">다시 빌릴 책으로</button>`;
+    const own = ownedMatch(w), i = esc(w.id), st = w.status;
+    let acts = '', info = '';
+    if (st === 'want') acts = `<button class="primary sm" data-act="wishBorrow" data-id="${i}">대출 완료</button><button class="ghost sm" data-act="wishEdit" data-id="${i}">${w.libName ? '수정' : '도서관 찾기'}</button>`;
+    if (st === 'borrowed') {
+      const n = dueOf(w) ? dueLeft(w) : null;
+      if (n != null) info = `<small class="${n <= DUE_BEFORE ? 'warn' : ''}">${fmtDate(dueOf(w))}까지 · ${dueText(n)}</small>`;
+      if (w.borrowedAt) info += `<small>${fmtDate(w.borrowedAt)}에 빌림</small>`;
+      acts = `<button class="primary sm" data-act="wishRead" data-id="${i}">기록하기</button><button class="ghost sm" data-act="wishDone" data-id="${i}">반납했어요</button>
+        <button class="ghost sm" data-act="wishDue" data-id="${i}">반납일 바꾸기</button>${n > DUE_BEFORE ? `<a class="ghost sm lnk" href="${esc(calUrl(w))}" target="_blank" rel="noopener">캘린더에 넣기</a>` : ''}`;
+    }
+    if (st === 'done') {
+      if (w.doneAt) info = `<small>${fmtDate(w.doneAt)} 반납</small>`;
+      acts = `<button class="ghost sm" data-act="wishBack" data-id="${i}">다시 빌릴 책으로</button>`;
+    }
     return `<li class="wrow">
       <div class="meta"><b>${esc(w.title)}</b>
         <small>${langTag(w.lang || detectLang(w.title))}${esc([w.authors, w.publisher].filter(Boolean).join(' · '))}</small>
-        ${w.note ? `<small>${esc(w.note)}</small>` : ''}
-        ${w.status === 'borrowed' && w.borrowedAt ? `<small class="${daysSince(w.borrowedAt) >= 14 ? 'warn' : ''}">${fmtDate(w.borrowedAt)}에 빌림 · ${daysSince(w.borrowedAt)}일째</small>` : ''}
-        ${w.status === 'done' && w.doneAt ? `<small>${fmtDate(w.doneAt)} 반납</small>` : ''}
+        ${w.libName || w.callNo ? `<span class="libln"><span>${esc(w.libName || '도서관 미정')}</span>${w.callNo ? `<b>${esc(w.callNo)}</b>` : '<em>청구기호 없음</em>'}${w.room ? `<em>${esc(w.room)}</em>` : ''}</span>` : ''}
+        ${w.note ? `<small>${esc(w.note)}</small>` : ''}${info}
         ${own ? '<small class="own">우리집 책장에 있어요</small>' : ''}
+        ${st === 'want' ? `<span class="ways" role="group" aria-label="빌리는 방법">${Object.entries(WAYS).map(([k, l]) => `<button data-act="wishWay" data-id="${i}" data-v="${k}" class="${w.way === k ? 'on' : ''}" aria-pressed="${w.way === k}"><i></i>${l}</button>`).join('')}</span>`
+        : w.way ? `<small>${WAYS[w.way] || ''}</small>` : ''}
       </div>
-      <div class="wacts">${acts}<button class="x" data-act="wishDel" data-id="${esc(w.id)}" aria-label="목록에서 지우기">×</button></div>
+      <div class="wacts">${acts}<button class="x" data-act="wishDel" data-id="${i}" aria-label="목록에서 지우기">×</button></div>
     </li>`;
   };
+  const list = { want, borrowed: bor, done }[T];
+  const empty = { want: '도서관에서 빌리고 싶은 책을 추가해 두세요.', borrowed: '지금 대출 중인 책이 없어요. 빌릴 책에서 「대출 완료」를 누르면 여기로 와요.', done: '반납한 책이 없어요.' }[T];
   return `
-    <div class="wishhead"><div><h2>${esc(p.name)}의 빌릴 책</h2><p class="note">다른 가족 목록은 위쪽 이름 버튼으로 바꿔 보세요.</p></div>
+    <div class="wishhead"><div><h2>${esc(p.name)}의 도서관 책</h2><p class="note">다른 가족 목록은 위쪽 이름 버튼으로 바꿔 보세요.</p></div>
       <button class="primary" data-act="wishAdd">＋ 추가</button></div>
-    <h3>빌릴 책 · ${want.length}권</h3>
-    ${want.length ? `<ul class="wlist">${want.map(row).join('')}</ul>` : '<p class="note">도서관에서 빌리고 싶은 책을 추가해 두세요.</p>'}
-    <h3>빌려온 책 · ${bor.length}권</h3>
-    ${bor.length ? `<ul class="wlist">${bor.map(row).join('')}</ul>` : '<p class="note">지금 빌려온 책이 없어요.</p>'}
-    ${done.length ? `<details class="done"><summary>반납한 책 · ${done.length}권</summary><ul class="wlist">${done.map(row).join('')}</ul></details>` : ''}`;
+    <div class="seg wtabs">${[['want', '빌릴 책', want], ['borrowed', '대출 완료', bor], ['done', '반납', done]].map(([k, l, a]) => `<button data-act="wishTab" data-v="${k}" class="${T === k ? 'on' : ''}">${l} ${a.length}</button>`).join('')}</div>
+    ${T === 'borrowed' ? dueBoxHtml() : ''}
+    ${list.length ? `<ul class="wlist">${list.map(row).join('')}</ul>` : `<p class="empty">${empty}</p>`}`;
+}
+
+/* ---------- 도서관 정보나루: 소장 도서관 · 청구기호 ---------- */
+// 지역을 늘리려면 [세부지역코드, 이름]을 추가하면 돼요. (앞 두 자리가 시·도 코드: 31 = 경기)
+const AREAS = [['31120', '구리시'], ['31220', '안성시'], ['31070', '평택시']];
+const areaName = c => AREAS.find(a => a[0] === c)?.[1] || '';
+// 인증키는 공개 저장소에 올리지 않게 이 폰(과 가족 저장소의 프로필)에만 보관
+const libKey = () => LS.get('bf-libkey', '') || [...state.profiles.values()].map(p => p.libKey).find(Boolean) || '';
+function saveLibKey(k) {
+  if (k) LS.set('bf-libkey', k); else LS.del('bf-libkey');
+  for (const p of [...state.profiles.values()]) if (p.libKey) { const { libKey: _, ...rest } = p; store.put('profiles', rest); }
+  if (k && state.mode === 'cloud' && cur()) store.put('profiles', { ...cur(), libKey: k });
+}
+const libKeyHtml = () => `<div class="inrow"><input id="libKeyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="인증키 붙여넣기" aria-label="도서관 정보나루 인증키"><button type="button" class="ghost" data-act="libKeySave">저장</button></div>`;
+async function d4l(path, params) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch(`https://data4library.kr/api/${path}?` + new URLSearchParams({ authKey: libKey(), ...params, format: 'json' }), { signal: ctl.signal });
+    if (!r.ok) throw new Error('서버 응답 ' + r.status);
+    const d = (await r.json()).response || {};
+    if (d.error || d.errCode) throw Object.assign(new Error(d.error || d.errCode), { api: true, auth: d.errCode === 'authErr' });
+    return d;
+  } finally { clearTimeout(t); }
+}
+const unwrap = (list, k) => (Array.isArray(list) ? list : list ? [list] : []).map(x => x?.[k] ?? x).filter(Boolean);
+// 정보나루는 청구기호를 조각으로 줘서 '별치기호 분류번호-도서기호-권' 순서로 이어 붙임
+function callOf(docs) {
+  const calls = new Set(), rooms = new Set();
+  for (const d of docs) {
+    const cns = unwrap(d.callNumbers, 'callNumber');
+    for (const c of cns.length ? cns : [{}]) {
+      if (typeof c === 'string') { calls.add(c); continue; }
+      const main = [d.class_no, c.book_code, d.vol].map(x => String(x ?? '').trim()).filter(Boolean).join('-');
+      if (main) calls.add([c.separate_shelf_name || c.separate_shelf_code, main, c.book_code ? '' : '(분류번호만)'].filter(Boolean).join(' '));
+      if (c.shelf_loc_name) rooms.add(c.shelf_loc_name);
+    }
+  }
+  return { call: [...calls].join(', '), room: [...rooms].join(', ') };
+}
+async function findLibs(isbn, areas) {
+  const libs = [];
+  for (const a of areas) {
+    const d = await d4l('libSrchByBook', { isbn, region: a.slice(0, 2), dtl_region: a, pageSize: 100 });
+    for (const l of unwrap(d.libs, 'lib')) if (l.libCode && !libs.some(x => x.code === String(l.libCode)))
+      libs.push({ code: String(l.libCode), name: l.libName || '', area: a, call: '', room: '', home: /^https?:\/\//.test(l.homepage || '') ? l.homepage : '' });
+  }
+  // 도서관마다 청구기호 조회 (한 번에 4곳씩)
+  const q = [...libs];
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    for (let l; (l = q.shift());) {
+      try { Object.assign(l, callOf(unwrap((await d4l('itemSrch', { libCode: l.code, type: 'ALL', isbn13: isbn, pageSize: 20 })).docs, 'doc'))); }
+      catch { l.fail = true; }
+    }
+  }));
+  return libs;
+}
+async function findIsbns(title, authors) {
+  const ask = async o => unwrap((await d4l('srchBooks', { ...o, pageSize: 10 })).docs, 'doc').filter(d => isIsbn13(String(d.isbn13 || '')));
+  const first = authors.split(/[,;·]/)[0].trim();
+  let r = first ? await ask({ title, author: first }) : [];
+  if (!r.length) r = await ask({ title });
+  return r.map(d => ({ isbn: String(d.isbn13), title: d.bookname || '', authors: String(d.authors || '').replace(/(지은이|글쓴이|저자)\s*:\s*/g, ''), publisher: d.publisher || '', year: d.publication_year || '' }));
+}
+
+/* 빌릴 책 입력 화면의 도서관 찾기 칸 */
+let WF = null;
+const wfReset = (w = {}) => { WF = { run: (WF?.run || 0) + 1, areas: w.areas?.length ? [...w.areas] : LS.get('bf-areas', []).filter(areaName), libs: w.libs || [], sel: w.libCode || '', room: w.room || '', cands: [], busy: '', msg: '', keyOpen: false }; };
+function wfErr(e) {
+  if (e.auth) { WF.keyOpen = true; return '인증키가 맞지 않아요. 키를 다시 붙여 넣어 주세요. 방금 신청했다면 승인된 뒤에 쓸 수 있어요.'; }
+  if (e.api) return '도서관 정보나루 답변: ' + e.message;
+  return '도서관 정보를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+}
+function renderWF() {
+  const box = $('#wfLib'); if (!box) return;
+  const { areas, libs, sel, cands, busy, msg } = WF;
+  const needKey = !libKey() || WF.keyOpen;
+  box.innerHTML = `<b>소장 도서관 찾기</b>
+    <div class="chips">${AREAS.map(([c, n]) => `<button type="button" data-act="wfArea" data-v="${c}" class="${areas.includes(c) ? 'on' : ''}" aria-pressed="${areas.includes(c)}">${n}</button>`).join('')}</div>
+    ${needKey ? `<p class="note">처음 한 번만 <a href="https://www.data4library.kr/apiUtilization" target="_blank" rel="noopener">도서관 정보나루</a>에서 무료 인증키를 받아 넣어 주세요.</p>${libKeyHtml()}` : ''}
+    ${libKey() ? `<button type="button" class="ghost full" data-act="wfFind"${busy ? ' disabled' : ''}>${esc(busy || (libs.length ? '다시 찾기' : '도서관·청구기호 찾기'))}</button>` : ''}
+    ${msg ? `<p class="note" role="status">${esc(msg)}</p>` : ''}
+    ${cands.length ? `<ul class="cands">${cands.map((c, i) => `<li><button type="button" data-act="wfCand" data-i="${i}"><b>${esc(c.title)}</b><small>${esc([c.authors, c.publisher, c.year].filter(Boolean).join(' · '))}</small></button></li>`).join('')}</ul>` : ''}
+    ${libs.map(l => `<label class="check libopt"><input type="radio" name="wfSel" value="${esc(l.code)}"${l.code === sel ? ' checked' : ''}>
+      <span>${esc(l.name)}<b>${l.call ? esc(l.call) : l.fail ? '청구기호를 못 불러왔어요' : '청구기호 정보 없음'}</b><small>${esc([areaName(l.area), l.room].filter(Boolean).join(' · '))}${l.loan ? ` · ${esc(l.loan)}` : ''}${l.home ? ` · <a href="${esc(l.home)}" target="_blank" rel="noopener">홈페이지</a>` : ''}</small></span></label>`).join('')}`;
+}
+async function wfFind() {
+  if (!$('#wfLib')) return;
+  const title = $('#wfTitle').value.trim(), raw = $('#wfIsbn').value.trim(), isbn = toIsbn13(raw);
+  const say = m => { WF.msg = m; renderWF(); };
+  if (!libKey()) return;
+  if (raw && !isbn) return say('ISBN 번호를 확인해 주세요 (13자리).');
+  if (!isbn && !title) return say('책 제목이나 ISBN을 먼저 적어 주세요.');
+  if (!WF.areas.length) return say('찾을 지역을 골라 주세요.');
+  const run = ++WF.run, areas = [...WF.areas], live = () => WF.run === run && $('#wfLib');
+  Object.assign(WF, { busy: isbn ? '도서관을 찾는 중…' : '책을 찾는 중…', msg: '', cands: [], libs: [] }); renderWF();
+  try {
+    if (!isbn) {
+      const cands = await findIsbns(title, $('#wfAuthors').value.trim()); if (!live()) return;
+      Object.assign(WF, { busy: '', cands, msg: cands.length ? '어떤 책인지 골라 주세요. 고르면 도서관을 찾아요.' : '이 제목의 책을 못 찾았어요. 띄어쓰기를 확인하거나 책 뒷면 ISBN을 넣어 보세요.' });
+      return renderWF();
+    }
+    const libs = await findLibs(isbn, areas); if (!live()) return;
+    const names = areas.map(areaName).join('·');
+    Object.assign(WF, { busy: '', libs, msg: libs.length ? `${names}에서 ${libs.length}곳을 찾았어요. 빌릴 도서관을 골라 주세요.` : `${names} 도서관에는 이 책(ISBN ${isbn})이 없어요. 같은 책도 판이 다르면 ISBN이 달라요. ISBN을 지우고 제목으로 찾으면 다른 판을 고를 수 있어요.` });
+    if (WF.sel && !libs.some(l => l.code === WF.sel)) WF.sel = '';
+    if (libs.length === 1) wfPick(libs[0].code); else renderWF();
+  } catch (e) { if (live()) { WF.busy = ''; say(wfErr(e)); } }
+}
+async function wfPick(code) {
+  const l = WF.libs.find(x => x.code === code); if (!l) return;
+  WF.sel = code; WF.room = l.room; $('#wfLibName').value = l.name; $('#wfCall').value = l.call; renderWF();
+  const isbn = toIsbn13($('#wfIsbn').value); if (!isbn || l.loan) return;
+  try {
+    const r = (await d4l('bookExist', { libCode: code, isbn13: isbn })).result || {};
+    if (r.loanAvailable) { l.loan = r.loanAvailable === 'Y' ? '어제 기준 대출 가능' : '어제 기준 대출 중'; if (WF.libs.includes(l)) renderWF(); }
+  } catch { }
+}
+
+/* ---------- 반납 알림 ---------- */
+const dueOn = () => LS.get('bf-due', false) && 'Notification' in window && Notification.permission === 'granted';
+let bgOk = null; // 앱을 닫아도 확인되는지 (설치한 앱에서만 true)
+async function swReg() {
+  if (!('serviceWorker' in navigator)) return null;
+  return Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 4000))]);
+}
+async function setupBg() {
+  const reg = await swReg(); let ok = false;
+  try {
+    if (reg?.periodicSync && (await navigator.permissions.query({ name: 'periodic-background-sync' })).state === 'granted') {
+      await reg.periodicSync.register('due', { minInterval: 12 * 36e5 }); ok = true;
+    }
+  } catch { }
+  if (ok !== bgOk) { bgOk = ok; if (state.view === 'library') render(); }
+}
+// 대출 중인 책 목록을 서비스 워커에 넘겨 둠 → 앱이 닫혀 있어도 서비스 워커가 날짜를 확인
+let dueSent = '';
+async function syncDue() {
+  if (!state.loaded) return;
+  const items = dueOn() ? [...state.wishes.values()].filter(w => w.status === 'borrowed' && dueOf(w) && state.profiles.has(w.profileId))
+    .map(w => ({ key: w.id + '|' + dueOf(w), title: w.title, who: state.profiles.get(w.profileId).name, due: dueOf(w) })) : [];
+  const sig = today() + JSON.stringify(items); if (sig === dueSent) return;
+  dueSent = sig;
+  (await swReg())?.active?.postMessage({ type: 'due', items, before: DUE_BEFORE });
+}
+function dueBoxHtml() {
+  if (!('Notification' in window)) return '<p class="note">이 브라우저는 알림을 지원하지 않아요. 「캘린더에 넣기」를 써 주세요.</p>';
+  if (!dueOn()) return `<div class="duebox"><b>반납 ${DUE_BEFORE}일 전 알림</b><p class="note">${Notification.permission === 'denied' ? '폰에서 이 앱의 알림이 막혀 있어요. 크롬 설정 → 사이트 설정 → 알림에서 허용해 주세요.' : '켜 두면 반납일 이틀 전에 이 폰으로 알려 줘요.'}</p>
+    ${Notification.permission === 'denied' ? '' : '<button class="primary sm" data-act="dueOn">알림 켜기</button>'}</div>`;
+  return `<div class="duebox on"><b>반납 ${DUE_BEFORE}일 전 알림이 켜져 있어요</b>
+    <p class="note">${bgOk ? '앱을 닫아도 하루에 한두 번 폰이 확인해요. 시각은 폰이 정해서 늦을 수 있으니, 꼭 챙겨야 하는 책은 「캘린더에 넣기」도 눌러 두세요.' : '지금은 앱을 열 때만 확인해요. 홈 화면에 설치한 앱으로 며칠 쓰면 닫혀 있을 때도 확인해요. 확실하게 받으려면 「캘린더에 넣기」를 눌러 두세요.'}</p>
+    <button class="ghost sm" data-act="dueTest">시험 알림 보내기</button> <button class="ghost sm" data-act="dueOff">끄기</button></div>`;
+}
+// 기록 탭 위쪽 반납 안내 (가족 모두)
+function homeDue() {
+  const g = {}; for (const w of dueSoon()) (g[w.profileId] ||= []).push(w);
+  return Object.entries(g).map(([pid, ws]) => `<button class="mch due" data-act="goLoan" data-id="${esc(pid)}"><span><b>${esc(ws[0].title)}${ws.length > 1 ? ` 외 ${ws.length - 1}권` : ''}</b><small>${esc(state.profiles.get(pid).name)} · 도서관 책</small></span><strong>${dueText(dueLeft(ws[0]))}</strong></button>`).join('');
+}
+function goLoan(pid) {
+  if (pid && state.profiles.has(pid)) { state.current = pid; LS.set('bf-current', pid); }
+  state.view = 'library'; state.lib.tab = 'wish'; state.lib.wtab = 'borrowed'; render(); scrollTo(0, 0);
+}
+function loanForm(w) {
+  const isNew = w.status !== 'borrowed', from = isNew ? today() : (w.borrowedAt || today());
+  return `<h2>${isNew ? '대출 완료' : '반납일 바꾸기'}</h2><p class="note">${esc(w.title)}</p>
+  <form id="loanForm" data-id="${esc(w.id)}">
+    <div class="two"><label>빌린 날<input type="date" id="lnFrom" value="${from}" max="${today()}" required></label>
+      <label>반납 예정일<input type="date" id="lnDue" value="${isNew ? ymd(addDays(parseYmd(from), LOAN_DAYS)) : dueOf(w)}" required></label></div>
+    <div class="chips quick">${isNew ? [7, 14, 21].map(n => `<button type="button" data-act="loanDays" data-n="${n}">${n}일 동안</button>`).join('') : '<button type="button" data-act="loanMore" data-n="7">7일 연장</button><button type="button" data-act="loanMore" data-n="14">14일 연장</button>'}</div>
+    <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
+  </form>`;
 }
 
 /* ---------- 기간 ---------- */
@@ -542,11 +855,13 @@ function renderStatsView() {
   const el = $('#view-stats');
   if (!state.profiles.size) { el.innerHTML = '<p class="empty">먼저 프로필을 만들어 주세요.</p>'; return; }
   const T = state.stats.tab;
-  el.innerHTML = `<div class="seg big2">
-      <button data-act="statsTab" data-v="stats" class="${T === 'stats' ? 'on' : ''}">기록 통계</button>
-      <button data-act="statsTab" data-v="ch" class="${T === 'ch' ? 'on' : ''}">독서 챌린지</button>
+  el.innerHTML = `<div class="seg big2 four">
+      <button data-act="statsTab" data-v="stats" class="${T === 'stats' ? 'on' : ''}">통계</button>
+      <button data-act="statsTab" data-v="ch" class="${T === 'ch' ? 'on' : ''}">챌린지</button>
+      <button data-act="statsTab" data-v="rw" class="${T === 'rw' ? 'on' : ''}">보상</button>
+      <button data-act="statsTab" data-v="got" class="${T === 'got' ? 'on' : ''}">받은 보상</button>
     </div><div id="statsBody"></div>`;
-  if (T === 'stats') renderStats(); else renderChallenges();
+  if (T === 'stats') renderStats(); else if (T === 'rw') renderRewards(); else if (T === 'got') renderGot(); else renderChallenges();
 }
 
 function renderStats() {
@@ -556,34 +871,47 @@ function renderStats() {
   const a = ymd(start), z = ymd(end), t = today();
   const rsAll = [...state.reads.values()].filter(r => r.date >= a && r.date <= z && (s.who === 'all' || r.profileId === s.who));
   const rs = s.type === 'all' ? rsAll : rsAll.filter(r => typeOf(r) === s.type);
+  // 영상은 시간·횟수로, 책 종류는 권·쪽·횟수로 보기
+  if (s.type === 'video' && (s.metric === 'books' || s.metric === 'pages')) s.metric = 'minutes';
+  if (['ko', 'en', 'listen'].includes(s.type) && s.metric === 'minutes') s.metric = 'books';
   const M = s.metric, U = METRIC[M].unit;
   const total = rs.reduce((x, r) => x + valueOf(r, M), 0);
-  const doneBooks = rs.filter(isDone);
+  const doneBooks = rs.filter(isBookDone);
+  const mins = rs.reduce((x, r) => x + minutesOf(r), 0);
   const uniqDone = new Set(doneBooks.map(r => r.bookId)).size;
   const pages = rs.reduce((x, r) => x + pagesOf(r), 0);
   const tEnd = parseYmd(t);
   const elapsed = tEnd < start ? 0 : Math.round((Math.min(end, tEnd) - start) / 864e5) + 1;
   const inPeriod = t >= a && t <= z;
   const P = { day: '일', week: '주', month: '월', quarter: '분기', year: '년' };
-  const TT = s.type === 'all' ? ['ko', 'en', 'listen'] : [s.type];
-  const by = { ko: 0, en: 0, listen: 0 }; for (const r of rs) by[typeOf(r)] += valueOf(r, M);
+  const TT = s.type === 'all' ? TYPE_ORDER : [s.type];
+  // 이 기준에서 값이 생기는 종류만 (권·쪽 → 책 종류, 영상 시간 → 영상)
+  const TTm = s.type !== 'all' ? TT : M === 'minutes' ? ['video'] : M === 'reads' ? TYPE_ORDER : ['ko', 'en', 'listen'];
+  const by = { ko: 0, en: 0, listen: 0, video: 0 }; for (const r of rs) by[typeOf(r)] += valueOf(r, M);
+  const isVid = s.type === 'video';
 
-  const tiles = `<div class="tiles">
-      ${s.type === 'all' ? TT.map(k => `<div class="tt" style="--tc:${TYPES[k].color}"><b>${by[k].toLocaleString()}</b><span>${TYPES[k].label} ${U}</span></div>`).join('') : ''}
+  const avg = elapsed ? total / elapsed : 0;
+  const tiles = isVid ? `<div class="tiles">
+      <div><b>${rs.length}</b><span>본 횟수</span></div>
+      <div><b>${new Set(rs.map(r => r.title || '')).size}</b><span>서로 다른 영상</span></div>
+      ${s.period !== 'day' ? `<div><b>${fmtMin(elapsed ? mins / elapsed : 0)}</b><span>하루 평균 시청</span></div>` : ''}
+    </div>` : `<div class="tiles">
+      ${s.type === 'all' && TTm.length > 1 ? TTm.map(k => `<div class="tt" style="--tc:${TYPES[k].color}"><b>${M === 'minutes' ? fmtMin(by[k]) : by[k].toLocaleString()}</b><span>${TYPES[k].label} ${M === 'minutes' ? '' : U}</span></div>`).join('') : ''}
       ${M !== 'books' ? `<div><b>${doneBooks.length}</b><span>완료 권수</span></div>` : ''}
       ${M !== 'pages' ? `<div><b>${pages.toLocaleString()}</b><span>읽은 쪽수</span></div>` : ''}
+      ${M !== 'minutes' && s.type === 'all' ? `<div class="tt" style="--tc:${TYPES.video.color}"><b>${fmtMin(mins)}</b><span>영어영상</span></div>` : ''}
       <div><b>${uniqDone}</b><span>서로 다른 책</span></div>
       <div><b>${doneBooks.length - uniqDone}</b><span>${s.type === 'listen' ? '다시 들은' : '다시 읽은'} 횟수</span></div>
-      ${s.period !== 'day' ? `<div><b>${elapsed ? (total / elapsed).toFixed(1) : '0'}</b><span>하루 평균 ${U}</span></div>` : ''}
+      ${s.period !== 'day' ? `<div><b>${M === 'minutes' ? fmtMin(avg) : avg.toFixed(1)}</b><span>하루 평균${M === 'minutes' ? ' 영상' : ' ' + U}</span></div>` : ''}
     </div>`;
 
   let chart = '', lineData = null;
   if (buckets.length) {
-    const cnts = buckets.map(b => { const o = { ko: 0, en: 0, listen: 0, n: 0 }; for (const r of rs) if (r.date >= b.a && r.date <= b.z) { const v = valueOf(r, M); o[typeOf(r)] += v; o.n += v; } return o; });
+    const cnts = buckets.map(b => { const o = { ko: 0, en: 0, listen: 0, video: 0, n: 0 }; for (const r of rs) if (r.date >= b.a && r.date <= b.z) { const v = valueOf(r, M); o[typeOf(r)] += v; o.n += v; } return o; });
     const max = Math.max(1, ...cnts.map(o => o.n));
     const head = `<div class="charthead"><span>${{ week: '요일별', month: '날짜별', quarter: '주별', year: '월별' }[s.period]} ${METRIC[M].label}</span>
       <div class="seg mseg">${[['bar', '막대'], ['line', '꺾은선']].map(([k, l]) => `<button data-act="chartType" data-v="${k}" class="${s.chart === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
-    const legend = s.type === 'all' ? `<div class="legend">${TT.map(k => `<span><i style="background:${TYPES[k].color}"></i>${TYPES[k].label}</span>`).join('')}${s.chart === 'line' ? '<span><i class="tot"></i>합계</span>' : ''}</div>` : '';
+    const legend = s.type === 'all' ? `<div class="legend">${TTm.map(k => `<span><i style="background:${TYPES[k].color}"></i>${TYPES[k].label}</span>`).join('')}${s.chart === 'line' ? '<span><i class="tot"></i>합계</span>' : ''}</div>` : '';
     if (s.chart === 'line') {
       lineData = { buckets, cnts, TT, U, today: t };
       chart = head + `<div id="lineBox" class="linebox"></div>` + legend;
@@ -601,28 +929,32 @@ function renderStats() {
     const c = {}; for (const r of rs) c[r.profileId] = (c[r.profileId] || 0) + valueOf(r, M);
     const max = Math.max(...Object.values(c));
     byProfile = `<h3>사람별</h3>` + profilesSorted().filter(p => c[p.id]).sort((x, y) => c[y.id] - c[x.id]).map(p =>
-      `<div class="hbar"><span>${esc(p.name)}</span><div><i style="width:${c[p.id] / max * 100}%;background:${esc(p.color)}"></i></div><b>${c[p.id].toLocaleString()}${U}</b></div>`).join('');
+      `<div class="hbar"><span>${esc(p.name)}</span><div><i style="width:${c[p.id] / max * 100}%;background:${esc(p.color)}"></i></div><b>${esc(fmtVal(c[p.id], M))}</b></div>`).join('');
   }
 
-  const g = {}; for (const r of rs) { const k = r.bookId + '|' + typeOf(r); const o = (g[k] ||= { done: 0, pages: 0, n: 0 }); o.n++; if (isDone(r)) o.done++; o.pages += pagesOf(r); }
-  const sortKey = o => M === 'pages' ? o.pages : M === 'books' ? o.done * 1e6 + o.n : o.n;
+  const g = {}; for (const r of rs) { const k = (isVideo(r) ? 'v:' + (r.title || '영어영상') : r.bookId) + '|' + typeOf(r); const o = (g[k] ||= { done: 0, pages: 0, min: 0, n: 0 }); o.n++; if (isBookDone(r)) o.done++; o.pages += pagesOf(r); o.min += minutesOf(r); }
+  const sortKey = o => M === 'pages' ? o.pages : M === 'minutes' ? o.min : M === 'books' ? o.done * 1e6 + o.n : o.n;
   const top = Object.entries(g).sort((x, y) => sortKey(y[1]) - sortKey(x[1])).slice(0, s.period === 'day' ? 50 : 10);
-  const books = top.length ? `<h3>${s.period === 'day' ? '이날 기록한 책' : '많이 읽은 책'}</h3><ul class="list">${top.map(([k, o]) => {
-    const [id, ty] = k.split('|'); const b = state.books.get(id);
-    return `<li><button class="row" data-act="book" data-id="${esc(id)}">${cover(b)}<span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small><span class="tag ${ty === 'listen' ? 'ls' : ty}">${TYPES[ty].label}</span>${esc(bookSub(b))}</small></span>
+  const books = top.length ? `<h3>${s.period === 'day' ? '이날 기록' : isVid ? '많이 본 영상' : '많이 읽은 책'}</h3><ul class="list">${top.map(([k, o]) => {
+    const [id, ty] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
+    if (ty === 'video') return `<li><div class="row"><div class="cv vdcv" aria-hidden="true"><i></i></div><span class="meta"><b>${esc(id.slice(2))}</b><small><span class="tag vd">영어영상</span></small></span>
+      <span class="badges"><span class="badge vd">${o.n}회</span><span class="badge">${esc(fmtMin(o.min))}</span></span></div></li>`;
+    const b = state.books.get(id);
+    return `<li><button class="row" data-act="book" data-id="${esc(id)}">${cover(b)}<span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small><span class="tag ${tagCls(ty)}">${TYPES[ty].label}</span>${esc(bookSub(b))}${starsMini(ratingOf(b, s.who !== 'all' ? s.who : state.current))}</small></span>
       <span class="badges">${o.done ? `<span class="badge${o.done > 1 ? (ty === 'listen' ? ' ls' : ' re') : ''}">완료 ${o.done}</span>` : ''}${o.pages ? `<span class="badge">${o.pages}쪽</span>` : ''}</span></button></li>`;
   }).join('')}</ul>` : '<p class="empty">이 기간에는 기록이 없어요.</p>';
 
   const levels = levelHtml(rs, s);
-  const verb = M === 'books' ? (s.type === 'listen' ? '권 집중듣기 완료' : '권 완료했어요') : M === 'pages' ? (s.type === 'listen' ? '쪽 들었어요' : '쪽 읽었어요') : '번 기록했어요';
+  const verb = M === 'books' ? (s.type === 'listen' ? '권 집중듣기 완료' : '권 완료했어요') : M === 'pages' ? (s.type === 'listen' ? '쪽 들었어요' : '쪽 읽었어요') : M === 'minutes' ? '영어영상을 봤어요' : '번 기록했어요';
+  const bigNum = M === 'minutes' ? fmtMinShort(total) : total.toLocaleString();
   el.innerHTML = `
     <div class="seg periods">${Object.entries(P).map(([k, v]) => `<button data-act="period" data-v="${k}" class="${s.period === k ? 'on' : ''}">${v}</button>`).join('')}</div>
     ${chips('who', [['all', '가족 전체'], ...profilesSorted().map(p => [p.id, p.name, p.color])], s.who)}
     ${typeChips('stype', s.type)}
     <div class="pnav"><button data-act="shift" data-d="-1" aria-label="이전">‹</button><b>${label}</b><button data-act="shift" data-d="1" aria-label="다음">›</button></div>
     ${inPeriod ? '' : `<button class="today-link" data-act="toToday">오늘로 돌아가기</button>`}
-    <div class="bigrow"><div class="big" style="--tc:${s.type === 'all' ? 'var(--ink)' : TYPES[s.type].color}"><strong>${total.toLocaleString()}</strong><span>${verb}</span></div>
-      <div class="seg mseg">${Object.entries(METRIC).map(([k, v]) => `<button data-act="metric" data-v="${k}" class="${M === k ? 'on' : ''}">${v.label}</button>`).join('')}</div></div>
+    <div class="bigrow"><div class="big${M === 'minutes' ? ' tm' : ''}" style="--tc:${s.type === 'all' ? 'var(--ink)' : TYPES[s.type].color}"><strong>${bigNum}</strong><span>${verb}</span></div>
+      <div class="seg mseg">${Object.entries(METRIC).map(([k, v]) => `<button data-act="metric" data-v="${k}" class="${M === k ? 'on' : ''}">${v.short}</button>`).join('')}</div></div>
     ${tiles}${chart}${byProfile}${levels}${books}`;
   setupLine(lineData);
 }
@@ -676,7 +1008,8 @@ function drawLine() {
 // 영어책 AR 지수별 (AR 점대)
 function levelHtml(rs, s) {
   if (s.type === 'ko') return '';
-  const en = rs.filter(r => typeOf(r) !== 'ko');
+  if (s.type === 'video') return '';
+  const en = rs.filter(r => typeOf(r) === 'en' || typeOf(r) === 'listen');
   if (!en.length) return '';
   const keyOf = b => b?.ar != null && b.ar !== '' ? String(Math.floor(b.ar)) : '';
   const rows = {};
@@ -779,14 +1112,14 @@ function challengeCard(c) {
   return `<div class="chcard">
     <div class="chtop"><div><b>${esc(c.name)}</b><small>${esc(chGoalText(c))}</small></div>
       <button class="ghost sm" data-act="chEdit" data-id="${esc(c.id)}">수정</button></div>
-    <small class="chper">${esc(chPeriodText(c))}</small>
-    ${ps.map(p => chProgressRow(c, p)).join('') || '<p class="note">참여하는 가족이 없어요.</p>'}
+    <small class="chper">${esc(chPeriodText(c))}</small>${chRewardLine(c)}
+    ${ps.map(p => chProgressRow(c, p) + chReady(c, p, p.name)).join('') || '<p class="note">참여하는 가족이 없어요.</p>'}
   </div>`;
 }
 function miniChallenge(c, pid) {
   const { a, z } = chRange(c); const started = today() >= a;
   const v = started ? chValue(c, pid, a, z) : 0; const pct = Math.min(100, Math.round(v / c.target * 100)); const ok = v >= c.target;
-  return `<button class="mch" data-act="goCh"><span><b>${esc(c.name)}</b><small>${started ? `${v.toLocaleString()} / ${c.target.toLocaleString()}${METRIC[c.metric].unit}` : '시작 전'}${ok ? ' · 달성!' : ''}</small></span>
+  return `<button class="mch" data-act="goCh"><span><b>${esc(c.name)}</b><small>${started ? `${v.toLocaleString()} / ${c.target.toLocaleString()}${METRIC[c.metric].unit}` : '시작 전'}${ok ? ' · 달성!' : c.reward ? ` · 보상 ${esc(c.reward)}` : ''}</small></span>
     <span class="pbar${ok ? ' ok' : ''}"><i style="width:${pct}%"></i></span></button>`;
 }
 function renderChallenges() {
@@ -797,13 +1130,13 @@ function renderChallenges() {
     <div class="wishhead"><div><h2>독서 챌린지</h2><p class="note">매일·매주·매월·분기마다 반복하거나, 방학처럼 기간을 정해 목표를 세워요.</p></div>
       <button class="primary" data-act="chAdd">＋ 만들기</button></div>
     ${act.length ? act.map(challengeCard).join('') : `<div class="chempty"><p>아직 챌린지가 없어요. 예를 들면 이런 걸 해 볼 수 있어요.</p>
-      <div class="chips">${[['매일 20쪽', 'day', 'pages', 20], ['매주 5권', 'week', 'books', 5], ['겨울방학 50권', 'custom', 'books', 50], ['분기마다 영어 30권', 'quarter', 'books', 30]].map(([l, u, m, n]) =>
+      <div class="chips">${[['매일 20쪽', 'day', 'pages', 20], ['매주 5권', 'week', 'books', 5], ['겨울방학 50권', 'custom', 'books', 50], ['매일 영어영상 30분', 'day', 'minutes', 30], ['분기마다 영어 30권', 'quarter', 'books', 30]].map(([l, u, m, n]) =>
       `<button data-act="chPreset" data-u="${u}" data-m="${m}" data-n="${n}" data-l="${esc(l)}">${esc(l)}</button>`).join('')}</div></div>`}
     ${past.length ? `<details class="done"><summary>끝난 챌린지 · ${past.length}개</summary>${past.map(c => {
       const ps = profilesSorted().filter(p => c.profileIds.includes(p.id));
       return `<div class="chcard past"><div class="chtop"><div><b>${esc(c.name)}</b><small>${esc(chGoalText(c))} · ${fmtShort(c.start)}~${fmtShort(c.end)}</small></div>
         <button class="ghost sm" data-act="chEdit" data-id="${esc(c.id)}">수정</button></div>
-        ${ps.map(p => { const v = c.unit === 'custom' ? chValue(c, p.id, c.start, c.end) : 0; return c.unit === 'custom' ? `<div class="chres">${avatar(p)} ${esc(p.name)} <b>${v.toLocaleString()}${METRIC[c.metric].unit}</b> ${v >= c.target ? '<span class="okt">달성</span>' : ''}</div>` : ''; }).join('')}
+        ${chRewardLine(c)}${ps.map(p => { const v = c.unit === 'custom' ? chValue(c, p.id, c.start, c.end) : 0; return c.unit === 'custom' ? `<div class="chres">${avatar(p)} ${esc(p.name)} <b>${v.toLocaleString()}${METRIC[c.metric].unit}</b> ${v >= c.target ? '<span class="okt">달성</span>' : ''}</div>` : ''; }).join('')}${ps.map(p => chReady(c, p, p.name)).join('')}
       </div>`;
     }).join('')}</details>` : ''}`;
 }
@@ -823,10 +1156,12 @@ function challengeForm(c) {
     </div>
     <label>목표</label>
     <div class="goal"><input type="number" id="chTarget" inputmode="numeric" min="1" value="${esc(c.target)}" required>
-      ${radios('chMetric', [['books', '권'], ['pages', '쪽']], c.metric)}</div>
-    <p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수를 더해요.</p>
+      ${radios('chMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], c.metric)}</div>
+    <p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수, 분은 영어영상 시청 시간을 더해요.</p>
     <label>무엇을</label>
-    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어 읽기'], ['listen', '집중듣기']], c.type)}
+    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어 읽기'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}
+    <label>달성하면 받을 보상 (선택)<input id="chReward" maxlength="60" value="${esc(c.reward || '')}" placeholder="예: 놀이공원 가기, 용돈 5,000원" autocomplete="off"></label>
+    <p class="note" id="chRewardNote"></p>
     <label>누가 참여하나요</label>
     <div class="pchecks">${profilesSorted().map(p => `<label class="check"><input type="checkbox" name="chWho" value="${esc(p.id)}"${c.profileIds.includes(p.id) ? ' checked' : ''}>${avatar(p)} ${esc(p.name)}</label>`).join('')}</div>
     <div class="btns">${isNew ? '' : `<button type="button" class="danger" data-act="chDel" data-id="${esc(c.id)}">삭제</button>`}
@@ -838,6 +1173,299 @@ function syncChForm() {
   $('#chUnitNote').textContent = u === 'custom' ? '방학처럼 시작일과 끝나는 날을 정해요. 그 기간 전체의 목표예요.'
     : `${CH_UNIT[u]} 새로 시작해요. 끝나는 날은 비워 두면 계속 이어져요.`;
   $('#chEnd').required = u === 'custom';
+  $('#chRewardNote').textContent = u === 'custom' ? '기간 안에 목표를 채우면 참여한 사람마다 한 번 받아요.' : `${CH_UNIT[u]} 목표를 채울 때마다 참여한 사람마다 한 번씩 받아요.`;
+}
+
+/* ---------- 보상 (프로필별, 독서량이 목표에 닿으면 받기) ---------- */
+const GIFT = '<svg class="gift" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18v4H3zM5 12v9h14v-9M12 8v13"/><path d="M12 8C9 8 7 6.8 7 5a2 2 0 0 1 2-2c2 0 3 2.5 3 5zM12 8c3 0 5-1.2 5-3a2 2 0 0 0-2-2c-2 0-3 2.5-3 5z"/></svg>';
+const rewardsOf = p => Object.values(p?.rewards || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+const rwAmount = (rw, r) => r && r.date >= rw.start && (rw.type === 'all' || typeOf(r) === rw.type) ? valueOf(r, rw.metric) : 0;
+const rwEarned = (rw, v) => rw.repeat === 'every' ? Math.floor(v / rw.target) : (v >= rw.target ? 1 : 0);
+// 지금 상태: got(받은 횟수) · wait(받을 수 있는 횟수) · have(다음 보상까지 채운 양) · over(한 번짜리를 이미 받음)
+function rwState(rw, pid) {
+  let v = 0; for (const r of state.reads.values()) if (r.profileId === pid) v += rwAmount(rw, r);
+  const got = (rw.claims || []).length, used = got + (rw.skip || 0), earned = rwEarned(rw, v);
+  const wait = rw.off ? 0 : Math.max(0, earned - used), over = !!rw.off || (rw.repeat !== 'every' && got > 0);
+  const base = rw.repeat === 'every' ? Math.max(earned, used) * rw.target : 0;
+  return { v, got, wait, over, have: Math.max(0, v - base) };
+}
+const rwGoalText = rw => rw.src ? `챌린지 '${rw.src}'` : rw.ms ? `누적 ${fmtStep(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 달성'}` : `${rw.type === 'all' ? '모든 기록' : TYPES[rw.type].label} · ${fmtVal(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 채우면 한 번'} · ${fmtShort(rw.start)}부터`;
+function saveReward(pid, rw) {
+  const p = state.profiles.get(pid); if (!p) return;
+  store.put('profiles', { ...p, rewards: { ...(p.rewards || {}), [rw.id]: rw } });
+}
+/* 누적 단계 보상: 1만 쪽 · 100권 단위 (처음 기록부터 모두 더함) */
+const MS = {
+  pages: { unit: 10000, label: '누적 쪽수', steps: [1, 2, 3, 5, 10, 20, 30, 50].map(n => n * 10000) },
+  books: { unit: 100, label: '누적 권수', steps: [100, 200, 300, 500, 1000, 2000, 3000] }
+};
+const fmtStep = (n, m) => m === 'pages' && n % 10000 === 0 ? `${(n / 10000).toLocaleString()}만 쪽` : `${n.toLocaleString()}${METRIC[m].unit}`;
+const msId = (m, at) => `ms-${m}-${at}`;
+const totalOf = (pid, m) => { let v = 0; for (const r of state.reads.values()) if (r.profileId === pid) v += valueOf(r, m); return v; };
+const msOf = (p, m) => rewardsOf(p).filter(rw => rw.ms && rw.metric === m && !rw.off).sort((a, b) => (b.repeat === 'every') - (a.repeat === 'every') || a.target - b.target);
+function msTrack(p, m) {
+  const M = MS[m], v = totalOf(p.id, m), next = (Math.floor(v / M.unit) + 1) * M.unit, list = msOf(p, m);
+  const soon = list.filter(rw => rw.repeat === 'every' || rw.target > v);
+  return `<div class="mstrack"><div class="mstop"><div><small>${M.label}</small><b>${v.toLocaleString()}${METRIC[m].unit}</b></div>
+      <button class="ghost sm" data-act="msEdit" data-pid="${esc(p.id)}" data-m="${m}">${list.length ? '단계 보상 수정' : '단계 보상 적기'}</button></div>
+    <div class="pbar big"><i style="width:${Math.floor((v % M.unit) / M.unit * 100)}%"></i></div>
+    <small class="rwleft">${fmtStep(next, m)}까지 ${(next - v).toLocaleString()}${METRIC[m].unit} 남았어요</small>
+    ${soon.length ? `<ul class="mslist">${soon.map(rw => `<li${rw.target === next || rw.repeat === 'every' ? ' class="next"' : ''}><b>${fmtStep(rw.target, m)}${rw.repeat === 'every' ? '마다' : ''}</b><span>${esc(rw.text)}</span></li>`).join('')}</ul>` : ''}</div>`;
+}
+function msRow(m, at, rw, v) {
+  const got = rw?.claims?.length && !rw.off;
+  return `<label class="msrow"><span>${fmtStep(at, m)}${got ? '<em>받음</em>' : v >= at ? '<em>달성함</em>' : ''}</span>
+    <input name="ms" data-at="${at}" maxlength="60" value="${esc(rw?.off ? '' : rw?.text || '')}" placeholder="보상 (비워 두면 없음)" autocomplete="off"${got ? ' disabled' : ''}></label>`;
+}
+function msForm(p, m) {
+  const M = MS[m], v = totalOf(p.id, m), rws = p.rewards || {}, ev = rws[msId(m, 'every')], on = ev && !ev.off;
+  const steps = [...new Set([...M.steps, ...msOf(p, m).filter(r => r.repeat !== 'every').map(r => r.target)])].sort((a, b) => a - b);
+  const passed = Math.floor(v / M.unit);
+  return `<h2>${esc(p.name)}의 ${M.label} 보상</h2>
+  <form id="msForm" data-pid="${esc(p.id)}" data-m="${m}">
+    <p class="note">지금까지 모두 <b>${v.toLocaleString()}${METRIC[m].unit}</b>이에요. 받고 싶은 단계에만 보상을 적으면 돼요.</p>
+    <div class="msevery"><label>${fmtStep(M.unit, m)}마다 매번 받을 보상<input id="msEvery" maxlength="60" value="${esc(on ? ev.text : '')}" placeholder="예: 스티커 1장 (선택)" autocomplete="off"></label>
+      ${!on && passed ? `<label class="check"><input type="checkbox" id="msPast">이미 지난 ${passed}번도 받을 수 있게 하기</label>` : ''}</div>
+    <label>단계별 특별 보상</label>
+    <div id="msRows">${steps.map(at => msRow(m, at, rws[msId(m, at)], v)).join('')}</div>
+    <button type="button" class="addline" data-act="msMore">＋ 다른 단계 추가</button>
+    <p class="note">매번 받는 보상과 단계별 보상을 둘 다 적으면 그 단계에서 함께 받아요.${m === 'books' ? " '완료'로 기록한 책을 세고, 다시 읽은 책도 1권이에요." : ' 읽은 쪽수와 집중듣기 쪽수를 모두 더해요.'}</p>
+    <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
+  </form>`;
+}
+function saveMs(f) {
+  const p = state.profiles.get(f.dataset.pid), m = f.dataset.m, U = MS[m].unit; if (!p) return;
+  const rewards = { ...(p.rewards || {}) };
+  const set = (key, at, text, repeat, skip = 0) => {
+    const id = msId(m, key), old = rewards[id];
+    if (!text) { if (old?.claims?.length) rewards[id] = { ...old, off: true }; else delete rewards[id]; return; } // 받은 내역은 남김
+    const base = { id, ms: true, metric: m, type: 'all', target: at, repeat, start: '', claims: [], createdAt: Date.now(), skip };
+    rewards[id] = old && !old.off ? { ...old, text } : old ? { ...old, text, off: false, skip: repeat === 'every' ? Math.max(0, skip - old.claims.length) : 0 } : { ...base, text };
+  };
+  const rows = $$('#msRows input[name=ms]:not(:disabled)').map(i => ({ at: +i.dataset.at, text: i.value.trim() }));
+  for (const row of $$('#msRows .msnew')) {
+    const n = num(row.querySelector('[name=msAt]').value), text = row.querySelector('[name=msText]').value.trim();
+    if (!n && !text) continue;
+    const at = m === 'pages' ? (n || 0) * U : (n || 0);
+    if (!at || at % U) { toast(m === 'pages' ? '몇만 쪽인지 숫자로 적어 주세요' : '권수는 100권 단위로 적어 주세요 (예: 700)'); return; }
+    if (!text) { toast(`${fmtStep(at, m)} 보상을 적어 주세요`); return; }
+    if ($(`#msRows input[data-at="${at}"]`)?.value || rows.some(r => r.at === at && r.text)) { toast(`${fmtStep(at, m)} 보상은 이미 있어요`); return; }
+    rows.push({ at, text });
+  }
+  for (const r of rows.filter(r => !r.text).concat(rows.filter(r => r.text))) set(r.at, r.at, r.text, 'once');
+  set('every', U, $('#msEvery').value.trim(), 'every', $('#msPast')?.checked ? 0 : Math.floor(totalOf(p.id, m) / U));
+  store.put('profiles', { ...p, rewards });
+  closeSheet(); render(); toast('단계 보상을 저장했어요');
+}
+
+/* 챌린지 보상: 목표를 채운 기간마다 한 번 */
+function chKey(c, date) {
+  if (c.unit === 'custom') return c.start;
+  const d = parseYmd(date);
+  const a = c.unit === 'day' ? date : c.unit === 'week' ? ymd(addDays(d, -((d.getDay() + 6) % 7))) : c.unit === 'month' ? date.slice(0, 7) + '-01' : ymd(new Date(d.getFullYear(), Math.floor(d.getMonth() / 3) * 3, 1));
+  return c.start && a < c.start ? c.start : a;
+}
+function chDoneKeys(c, pid) { // 목표를 채운 기간들의 시작일
+  const sum = {};
+  for (const r of state.reads.values()) {
+    if (r.profileId !== pid || (c.start && r.date < c.start) || (c.end && r.date > c.end) || (c.type !== 'all' && typeOf(r) !== c.type)) continue;
+    const v = valueOf(r, c.metric); if (v) { const k = chKey(c, r.date); sum[k] = (sum[k] || 0) + v; }
+  }
+  return Object.keys(sum).filter(k => sum[k] >= c.target).sort();
+}
+function chWait(c, pid) { // 달성했지만 아직 안 받은 기간들 (보상을 적기 전에 끝난 기간은 빼고)
+  if (!c.reward || !c.profileIds.includes(pid)) return [];
+  const got = new Set((c.claims || []).filter(x => x.pid === pid).map(x => x.key));
+  return chDoneKeys(c, pid).filter(k => !got.has(k) && (c.unit === 'custom' || chRange(c, k).z >= (c.rewardFrom || '')));
+}
+const chWaits = pid => [...state.challenges.values()].map(c => ({ c, keys: chWait(c, pid) })).filter(x => x.keys.length);
+const readyBox = (n, act, ids, who = '') => `<div class="rwready"><span>${who ? `${esc(who)}님 ` : ''}목표 달성!${n > 1 ? ` 받을 보상이 ${n}번 있어요` : ' 보상을 받을 수 있어요'}</span>
+  <button class="primary sm" data-act="${act}" ${ids}>받았어요</button></div>`;
+const chReady = (c, p, who) => { const n = chWait(c, p.id).length; return n ? readyBox(n, 'chClaim', `data-id="${esc(c.id)}" data-pid="${esc(p.id)}"`, who) : ''; };
+const chRewardLine = c => c.reward ? `<div class="chrw">${GIFT}<span>달성 보상 <b>${esc(c.reward)}</b></span></div>` : '';
+
+/* 달성 확인: 기록을 저장하기 전·후를 비교해 새로 달성한 것을 찾음 */
+function achSnap() {
+  const out = {};
+  for (const p of state.profiles.values()) out[p.id] = {
+    pages: totalOf(p.id, 'pages'), books: totalOf(p.id, 'books'),
+    rw: Object.fromEntries(rewardsOf(p).map(rw => [rw.id, rwState(rw, p.id)])),
+    ch: Object.fromEntries([...state.challenges.values()].filter(c => c.profileIds.includes(p.id)).map(c => [c.id, chDoneKeys(c, p.id)]))
+  };
+  return out;
+}
+function achDiff(before) {
+  const now = achSnap(), out = [];
+  for (const p of profilesSorted()) {
+    const a = before[p.id], b = now[p.id]; if (!a) continue;
+    const goals = [], gifts = [];
+    for (const m of ['pages', 'books']) {
+      const U = MS[m].unit, n = Math.floor(b[m] / U);
+      if (n > Math.floor(a[m] / U)) goals.push([`누적 ${fmtStep(n * U, m)}`, '달성']);
+    }
+    for (const id in b.ch) if (b.ch[id].some(k => !a.ch[id]?.includes(k))) {
+      const c = state.challenges.get(id); goals.push([c.name, '챌린지 달성']);
+      if (chWait(c, p.id).some(k => !a.ch[id]?.includes(k))) gifts.push(c.reward);
+    }
+    for (const rw of rewardsOf(p)) if (a.rw[rw.id] && b.rw[rw.id].wait > a.rw[rw.id].wait) {
+      gifts.push(rw.text); if (!rw.ms) goals.push([`${rw.type === 'all' ? '' : TYPES[rw.type].label + ' '}${fmtVal(rw.target, rw.metric)}`, '목표 달성']);
+    }
+    if (goals.length) out.push({ p, goals, gifts });
+  }
+  return out;
+}
+
+/* 축하 화면 + 폭죽 */
+const party = { raf: 0, pushed: false };
+function celebrate(list) {
+  if (!list.length) return;
+  // 기록 창이 닫히면서 생기는 '뒤로 가기'가 끝난 다음에 열기
+  setTimeout(() => {
+    let el = $('#party');
+    if (!el) { el = document.createElement('div'); el.id = 'party'; el.className = 'party'; document.body.appendChild(el); }
+    const gifts = list.some(x => x.gifts.length);
+    el.innerHTML = `<div class="pcard" role="dialog" aria-modal="true" aria-label="축하해요">
+      <p class="phi">축하해요!</p>
+      ${list.map(({ p, goals, gifts }) => `<div class="pwho">${avatar(p)}<b>${esc(p.name)}</b></div>
+        ${goals.map(([t, sub]) => `<p class="pgoal"><strong>${esc(t)}</strong><span>${esc(sub)}</span></p>`).join('')}
+        ${gifts.length ? `<div class="pgift">${GIFT}<div><small>받을 보상</small>${gifts.map(g => `<b>${esc(g)}</b>`).join('')}</div></div>` : ''}`).join('')}
+      <div class="btns">${gifts ? '<button class="ghost" data-act="partyGo">보상 보기</button>' : ''}<button class="primary" data-act="partyClose">좋아요</button></div></div>
+      <canvas aria-hidden="true"></canvas>`;
+    el.hidden = false; $('#toast').classList.remove('on');
+    party.pushed = !history.state?.modal; if (party.pushed) pushModal();
+    el.querySelector('[data-act=partyClose]').focus();
+    navigator.vibrate?.([60, 60, 60, 60, 160]);
+    fireworks(el.querySelector('canvas'));
+  }, 350);
+}
+function closeParty(fromPop) {
+  const el = $('#party'); if (!el || el.hidden) return;
+  cancelAnimationFrame(party.raf); el.hidden = true; el.innerHTML = '';
+  if (!fromPop && party.pushed) popModal();
+}
+function fireworks(cv) {
+  if (matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const W = innerWidth, H = innerHeight, k = Math.min(2, devicePixelRatio || 1), g = cv.getContext('2d');
+  cv.width = W * k; cv.height = H * k; g.scale(k, k);
+  const COL = ['#ff5a45', '#f2b631', '#4f8bff', '#2fc48a', '#a98bff', '#ff8fc7', '#ffffff'], pick = () => COL[Math.floor(Math.random() * COL.length)], rnd = (a, b) => a + Math.random() * (b - a);
+  let rockets = [], sparks = [], next = 0, last = performance.now(); const t0 = last;
+  const paper = Array.from({ length: 70 }, () => ({ x: rnd(0, W), y: rnd(-H, 0), w: rnd(6, 11), h: rnd(8, 15), vy: rnd(110, 210), sw: rnd(1, 3), a: rnd(0, 6), c: pick() }));
+  const burst = (x, y) => {
+    const c = pick(), c2 = pick(), n = 46;
+    for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, v = rnd(.55, 1) * Math.min(W, 460) * .62; sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, d: rnd(.65, .95), c: i % 3 ? c : c2 }); }
+  };
+  const frame = now => {
+    const dt = Math.min(.05, (now - last) / 1000), t = (now - t0) / 1000; last = now;
+    g.clearRect(0, 0, W, H);
+    if (t < 5 && t >= next) { rockets.push({ x: rnd(W * .15, W * .85), y: H, to: rnd(H * .1, H * .38), c: pick() }); next = t + rnd(.25, .55); }
+    rockets = rockets.filter(r => {
+      r.y -= H * 1.15 * dt; g.strokeStyle = r.c; g.lineWidth = 3; g.lineCap = 'round'; g.beginPath(); g.moveTo(r.x, r.y); g.lineTo(r.x, r.y + 22); g.stroke();
+      if (r.y <= r.to) { burst(r.x, r.y); return false; } return true;
+    });
+    sparks = sparks.filter(s => {
+      const f = Math.pow(.18, dt); s.vx *= f; s.vy = s.vy * f + 130 * dt; const px = s.x, py = s.y; s.x += s.vx * dt; s.y += s.vy * dt; s.life -= s.d * dt; if (s.life <= 0) return false;
+      g.globalAlpha = Math.min(1, s.life * 1.6); g.strokeStyle = s.c; g.lineWidth = 3; g.beginPath(); g.moveTo(px - s.vx * .03, py - s.vy * .03); g.lineTo(s.x, s.y); g.stroke(); return true;
+    });
+    g.globalAlpha = 1;
+    let falling = false;
+    for (const p of paper) {
+      p.y += p.vy * dt; p.a += p.sw * 2 * dt; if (p.y > H + 20) { if (t < 4) { p.y = -20; p.x = rnd(0, W); } else continue; }
+      falling = true; g.save(); g.translate(p.x + Math.sin(p.a) * 16, p.y); g.rotate(p.a); g.scale(1, Math.cos(p.a * 1.7)); g.fillStyle = p.c; g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); g.restore();
+    }
+    if (t < 5 || rockets.length || sparks.length || falling) party.raf = requestAnimationFrame(frame); else g.clearRect(0, 0, W, H);
+  };
+  party.raf = requestAnimationFrame(frame);
+}
+function homeRewards(p) {
+  const ch = chWaits(p.id).map(({ c }) => ({ rw: { text: c.reward, target: 1, metric: 'books' }, st: { wait: 1, have: 1 } }));
+  return ch.concat(rewardsOf(p).map(rw => ({ rw, st: rwState(rw, p.id) })).filter(x => !x.st.over))
+    .sort((a, b) => (b.st.wait > 0) - (a.st.wait > 0) || b.st.have / b.rw.target - a.st.have / a.rw.target).slice(0, 3);
+}
+function miniReward({ rw, st }) {
+  const pct = st.wait ? 100 : Math.min(100, Math.floor(st.have / rw.target * 100));
+  return `<button class="mch rw${st.wait ? ' ready' : ''}" data-act="goRw"><span class="rwt">${GIFT}<span><b>${esc(rw.text)}</b><small>${st.wait ? '받을 수 있어요!' : `${fmtVal(st.have, rw.metric)} / ${fmtVal(rw.target, rw.metric)}`}</small></span></span>
+    <span class="pbar${st.wait ? ' ok' : ''}"><i style="width:${pct}%"></i></span></button>`;
+}
+function rewardCard(rw, st, pid) {
+  const ids = `data-id="${esc(rw.id)}" data-pid="${esc(pid)}"`;
+  const pct = Math.min(100, Math.floor(st.have / rw.target * 100));
+  const showBar = !rw.ms && (rw.repeat === 'every' || !st.wait);
+  return `<div class="chcard rwcard${st.wait ? ' ready' : ''}">
+    <div class="chtop"><div class="rwt">${GIFT}<div><b>${esc(rw.text)}</b><small>${esc(rwGoalText(rw))}</small></div></div>
+      <button class="ghost sm" data-act="${rw.ms ? 'msEdit' : 'rwEdit'}" data-m="${esc(rw.metric)}" ${ids}>수정</button></div>
+    ${st.wait ? readyBox(st.wait, 'rwClaim', ids) : ''}
+    ${showBar ? `<div class="rwbar"><div class="pbar big"><i style="width:${pct}%"></i></div><b>${fmtVal(st.have, rw.metric)}<small> / ${fmtVal(rw.target, rw.metric)}</small></b></div>
+      <small class="rwleft">${rw.start > today() ? `${fmtDate(rw.start)}부터 세기 시작해요` : `${st.wait || st.got ? '다음 보상' : '보상'}까지 ${fmtVal(rw.target - st.have, rw.metric)} 남았어요`}${st.got ? ` · 지금까지 ${st.got}번 받음` : ''}</small>` : ''}
+  </div>`;
+}
+function renderRewards() {
+  const ps = profilesSorted().sort((a, b) => (b.id === state.current) - (a.id === state.current));
+  $('#statsBody').innerHTML = `
+    <h2>독서 보상</h2><p class="note">가족마다 목표 독서량과 보상을 미리 적어 두세요. 기록이 쌓여 목표에 닿으면 폭죽과 함께 알려 줘요.</p>
+    <button class="ghost sm" data-act="partyTest">축하 화면 미리 보기</button>
+    ${ps.map(p => {
+    const all = rewardsOf(p).map(rw => ({ rw, st: rwState(rw, p.id) }));
+    const act = all.filter(x => !x.st.over && (!x.rw.ms || x.st.wait)).sort((a, b) => (b.st.wait > 0) - (a.st.wait > 0));
+    const chs = chWaits(p.id);
+    const n = gotList(p.id).length;
+    return `<section class="rwsec"><div class="rwhead">${avatar(p)}<b>${esc(p.name)}</b><button class="ghost sm" data-act="rwAdd" data-pid="${esc(p.id)}">＋ 보상 추가</button></div>
+      ${chs.map(({ c, keys }) => `<div class="chcard rwcard ready"><div class="rwt">${GIFT}<div class="chtop"><div><b>${esc(c.reward)}</b><small>챌린지 '${esc(c.name)}'</small></div></div></div>
+        ${readyBox(keys.length, 'chClaim', `data-id="${esc(c.id)}" data-pid="${esc(p.id)}"`)}</div>`).join('')}
+      ${act.map(({ rw, st }) => rewardCard(rw, st, p.id)).join('')}
+      ${msTrack(p, 'pages')}${msTrack(p, 'books')}
+      ${n ? `<button class="gotlink" data-act="goGot" data-pid="${esc(p.id)}">지금까지 받은 보상 ${n}개 보기 ›</button>` : ''}
+    </section>`;
+  }).join('')}`;
+}
+/* 받은 보상 모아 보기 (최근 것부터) */
+function gotList(pid) {
+  const p = state.profiles.get(pid);
+  return rewardsOf(p).flatMap(rw => (rw.claims || []).map(c => ({ p, c, sub: rwGoalText(rw), kind: rw.src ? 'ch' : rw.ms ? 'ms' : 'own', undo: 'rwUndo', id: rw.id })))
+    .concat([...state.challenges.values()].flatMap(ch => (ch.claims || []).filter(c => c.pid === pid).map(c => ({ p, c, sub: `챌린지 '${ch.name}'`, kind: 'ch', undo: 'chUndo', id: ch.id }))));
+}
+function renderGot() {
+  const s = state.stats; if (s.gotWho !== 'all' && !state.profiles.has(s.gotWho)) s.gotWho = 'all';
+  const ps = profilesSorted().filter(p => s.gotWho === 'all' || p.id === s.gotWho);
+  const list = ps.flatMap(p => gotList(p.id)).sort((a, b) => b.c.date.localeCompare(a.c.date) || String(b.c.id).localeCompare(String(a.c.id)));
+  const wait = ps.reduce((n, p) => n + rewardsOf(p).reduce((x, rw) => x + rwState(rw, p.id).wait, 0) + chWaits(p.id).reduce((x, w) => x + w.keys.length, 0), 0);
+  const n = k => list.filter(x => x.kind === k).length;
+  const months = {}; for (const x of list) (months[x.c.date.slice(0, 7)] ||= []).push(x);
+  $('#statsBody').innerHTML = `
+    ${chips('gotWho', [['all', '가족 전체'], ...profilesSorted().map(p => [p.id, p.name, p.color])], s.gotWho)}
+    <div class="big"><strong>${list.length}</strong><span>개 받았어요</span></div>
+    ${list.length ? `<div class="tiles"><div><b>${n('ms')}</b><span>1만 쪽·100권</span></div><div><b>${n('ch')}</b><span>챌린지</span></div><div><b>${n('own')}</b><span>직접 정함</span></div></div>` : ''}
+    ${wait ? `<button class="gotlink ready" data-act="goRw">아직 안 받은 보상이 ${wait}개 있어요 ›</button>` : ''}
+    ${Object.entries(months).map(([m, xs]) => `<h3>${+m.slice(0, 4)}년 ${+m.slice(5)}월 · ${xs.length}개</h3><ul class="wlist">${xs.map(x => `<li class="gotrow">${avatar(x.p)}
+      <div class="meta"><b>${esc(x.c.text)}</b><small>${s.gotWho === 'all' ? esc(x.p.name) + ' · ' : ''}${esc(x.sub)}</small><small>${fmtDate(x.c.date)}</small></div>
+      <button class="ghost sm" data-act="${x.undo}" data-id="${esc(x.id)}" data-pid="${esc(x.p.id)}" data-cid="${esc(x.c.id)}" aria-label="${esc(x.c.text)} 받은 것 취소">취소</button></li>`).join('')}</ul>`).join('')
+    || '<p class="empty">아직 받은 보상이 없어요.<br>목표를 달성하고 <b>보상</b>에서 「받았어요」를 누르면 여기에 모여요.</p>'}`;
+}
+function rewardForm(rw, pid) {
+  const isNew = !rw; const p = state.profiles.get(pid);
+  rw = rw || { text: '', target: 10, metric: 'books', type: 'all', repeat: 'once', start: today() };
+  const lock = (rw.claims || []).length > 0; // 받은 뒤 조건을 바꾸면 횟수 계산이 어긋남
+  return `<h2>${isNew ? '보상 추가' : `${esc(p.name)}의 보상 수정`}</h2>
+  <form id="rwForm" data-id="${esc(rw.id || '')}" data-pid="${esc(pid)}">
+    <label>보상 *<input id="rwText" required maxlength="60" value="${esc(rw.text)}" placeholder="예: 아이스크림, 주말 영화, 용돈 3,000원" autocomplete="off"></label>
+    ${isNew ? `<label>누구의 보상인가요</label>
+    <div class="pchecks">${profilesSorted().map(x => `<label class="check"><input type="checkbox" name="rwWho" value="${esc(x.id)}"${x.id === pid ? ' checked' : ''}>${avatar(x)} ${esc(x.name)}</label>`).join('')}</div>
+    <p class="note">여러 명을 고르면 각자 따로 세요.</p>` : ''}
+    ${lock ? '<p class="note"><b>이미 받은 적이 있는 보상이라 이름만 바꿀 수 있어요.</b> 목표를 바꾸고 싶으면 새 보상을 추가해 주세요.</p>' : ''}
+    <fieldset class="plain"${lock ? ' disabled' : ''}>
+    <label>목표 독서량</label>
+    <div class="goal"><input type="number" id="rwTarget" inputmode="numeric" min="1" value="${esc(rw.target)}" required aria-label="목표 독서량">
+      ${radios('rwMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], rw.metric)}</div>
+    <p class="note">권은 '완료'로 기록한 책(다시 읽은 책도 1권), 쪽은 읽은(들은) 쪽수, 분은 영어영상 시청 시간이에요.</p>
+    <label>무엇을</label>
+    ${radios('rwType', [['all', '전체'], ['ko', '한글책'], ['en', '영어 읽기'], ['listen', '집중듣기'], ['video', '영어영상']], rw.type)}
+    <label>몇 번 받나요</label>
+    ${radios('rwRepeat', [['once', '한 번만'], ['every', '채울 때마다']], rw.repeat)}
+    <label>언제부터 셀까요<input type="date" id="rwStart" value="${esc(rw.start)}" required></label>
+    <p class="note">이 날짜부터의 기록만 세요. 예전 기록도 넣으려면 날짜를 앞으로 당겨 주세요.</p>
+    </fieldset>
+    <div class="btns">${isNew ? '' : `<button type="button" class="danger" data-act="rwDel" data-id="${esc(rw.id)}" data-pid="${esc(pid)}">삭제</button>`}
+      <button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
+  </form>`;
 }
 
 /* ---------- settings ---------- */
@@ -853,8 +1481,14 @@ function renderSettings() {
     </div>
     <div class="set"><h2>가족 동기화</h2>${syncHtml()}</div>
     <div class="set">
+      <h2>도서관 검색</h2>
+      <p class="note">구리시·안성시·평택시 도서관의 소장 여부와 청구기호를 <a href="https://www.data4library.kr/apiUtilization" target="_blank" rel="noopener">도서관 정보나루</a>에서 찾아요. ${libKey() ? '<b>인증키가 저장돼 있어요.</b>' : '무료 인증키를 받아 넣어 주세요. 방법은 README에 있어요.'}</p>
+      ${libKeyHtml()}
+      ${libKey() ? '<button class="gotlink" data-act="libKeyDel">저장한 인증키 지우기</button>' : ''}
+    </div>
+    <div class="set">
       <h2>백업</h2>
-      <p class="note">기록, 책장, 빌릴 책, 챌린지를 모두 파일로 저장하거나, 저장한 파일을 다시 불러와요.</p>
+      <p class="note">기록, 책장, 빌릴 책, 챌린지, 보상을 모두 파일로 저장하거나, 저장한 파일을 다시 불러와요.</p>
       <div class="btns"><button class="ghost" data-act="export">백업 파일 저장</button>
         <button class="ghost" data-act="import">백업 불러오기</button></div>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -864,7 +1498,7 @@ function renderSettings() {
       ${installEvt ? '<button class="primary full" data-act="install">앱으로 설치하기</button>'
       : '<p class="note">크롬 오른쪽 위 ⋮ 메뉴 → <b>홈 화면에 추가</b>(또는 앱 설치)를 누르면 앱처럼 쓸 수 있어요.</p>'}
     </div>
-    <p class="note" style="text-align:center">책발자국 v3.4</p>`;
+    <p class="note" style="text-align:center">책발자국 v4.4</p>`;
 }
 
 function syncHtml() {
@@ -894,14 +1528,14 @@ function closeSheet(fromPop) {
   $('#sheet').hidden = true; sheetRefresh = null; document.body.classList.remove('noscroll');
   if (!fromPop) popModal();
 }
-addEventListener('popstate', () => { closeScanner(true); closeSheet(true); });
+addEventListener('popstate', () => { closeParty(true); closeScanner(true); closeSheet(true); });
 
 /* ---------- 기록 입력칸 (읽는 중/완료 · 쪽수) ---------- */
 // pfx: 'ad'(책 화면) | 'nb'(새 책)
 function recFieldsHtml(pfx, { who, kind, status, lang, showDate = true }) {
   return `
     ${showDate ? `<div class="two">
-      <label>날짜<input type="date" id="${pfx}Date" value="${today()}" max="${today()}"></label>
+      <label>날짜<input type="date" id="${pfx}Date" value="${pfx === 'nb' ? takePreset() : today()}" max="${today()}"></label>
       <label>누가<select id="${pfx}Who">${profileOptions(who)}</select></label></div>` : ''}
     <div id="${pfx}KindBox"${lang === 'en' ? '' : ' hidden'}>${radios(pfx + 'Kind', [['read', '읽기'], ['listen', '집중듣기']], kind)}</div>
     ${radios(pfx + 'Status', [['reading', kind === 'listen' ? '듣는 중' : '읽는 중'], ['done', '완료']], status)}
@@ -954,6 +1588,7 @@ function saveRecord(pfx, bookId) {
   const dup = [...state.reads.values()].some(r => r.bookId === bookId && r.profileId === who && r.date === date && kindOf(r) === kind && (r.status || 'done') === status && (r.fromPage || 0) === (rec.fromPage || 0) && (r.toPage || 0) === (rec.toPage || 0));
   if (dup && !confirm('같은 날짜에 똑같은 기록이 있어요. 한 번 더 추가할까요?')) return null;
   if (bookLang(b) === 'en') LS.set('bf-kind', kind);
+  state.cal.sel = date; state.cal.month = date.slice(0, 7);
   if (to && b.pages && to > b.pages) toast(`전체 ${b.pages}쪽보다 큰 쪽이에요. 책 정보의 전체 쪽수를 확인해 주세요.`);
   store.put('reads', rec);
   return rec;
@@ -987,6 +1622,7 @@ function openBook(id, opts = {}) {
       ? `<div class="count two-c"><div><strong>${nRead}</strong><span>읽기 완료</span></div><div class="ls"><strong>${nListen}</strong><span>집중듣기 완료</span></div><p>${esc(wp?.name || '')}님 기록</p></div>`
       : `<div class="count"><strong>${nRead}</strong><span>번 완료 — ${esc(wp?.name || '')}님</span></div>`;
     const sameTitle = titleMatches(b.title).filter(x => x.id !== id);
+    const rateLine = `<div class="rateline"><span>${esc(wp?.name || '')}님 별점</span>${starInput('bkRate', ratingOf(b, who))}</div>`;
     openSheet(`
       ${opts.scanned ? '<p class="found">이미 등록된 책이에요</p>' : ''}
       <div class="bk">${cover(b, 'cv lg')}<div>
@@ -1000,6 +1636,7 @@ function openBook(id, opts = {}) {
           ${b.pages ? `<span class="pbar"><i style="width:${pct}%"></i></span>` : ''}</div>`;
     }).join('')}</div>` : ''}
       ${counts}
+      ${rateLine}
       <form id="addRead" class="addread" data-id="${esc(id)}">
         ${recFieldsHtml('ad', { who, kind, status, lang })}
         ${b.pages ? '' : `<label>책 전체 쪽수 (알면 적어 두세요)<input id="adTotal" type="number" inputmode="numeric" min="1" placeholder="예: 120"></label>`}
@@ -1007,7 +1644,7 @@ function openBook(id, opts = {}) {
       </form>
       <h3>기록 (전체 ${rs.length}건)</h3>
       ${groups.length ? groups.map(({ p, list }) => `
-        <div class="who"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)} · ${list.length}건</div>
+        <div class="who"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)} · ${list.length}건 ${starsMini(ratingOf(b, p.id))}</div>
         <ul class="dates">${list.map(r => `<li class="${kindOf(r) === 'listen' && lang === 'en' ? 'ls' : ''}${isDone(r) ? '' : ' ing'}">${fmtShort(r.date)} · ${kindOf(r) === 'listen' && lang === 'en' && isDone(r) ? '듣기 ' : ''}${esc(recLabel(r))}<button data-act="delRead" data-id="${esc(r.id)}" aria-label="이 기록 지우기">×</button></li>`).join('')}</ul>`).join('')
         : '<p class="note">아직 기록이 없어요.</p>'}
       <div class="btns">
@@ -1062,6 +1699,7 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
     </div>
     <input type="hidden" id="nbCover" value="${esc(b.cover || '')}">
     <label class="check"><input type="checkbox" id="nbOwned"${owned ? ' checked' : ''}>우리집 책장에 있는 책</label>
+    ${isNew ? `<label>별점 (선택)</label>${starInput('nbRate', 0)}` : ''}
     ${isNew ? `<label class="check"><input type="checkbox" id="nbRec"${rec ? ' checked' : ''}>읽은 기록도 남기기</label>
     <div id="recFields" class="addread"${rec ? '' : ' hidden'}>${recFieldsHtml('nb', { who: state.current, kind, status: 'done', lang })}</div>` : ''}
     <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button>
@@ -1130,21 +1768,32 @@ function pickProfileSheet() {
 }
 
 /* wish (빌릴 책) form */
-function wishForm(pre = {}) {
-  return `<h2>빌릴 책 추가</h2>
-  <form id="wishForm">
+function wishForm(w = {}) {
+  const isNew = !w.id; wfReset(w);
+  return `<h2>${isNew ? '빌릴 책 추가' : '빌릴 책 수정'}</h2>
+  <form id="wishForm" data-id="${esc(w.id || '')}">
     <label for="wfIsbn">ISBN (알면 넣고 조회, 몰라도 괜찮아요)</label>
-    <div class="inrow"><input id="wfIsbn" inputmode="numeric" value="${esc(pre.isbn || '')}" placeholder="선택"><button type="button" class="ghost" data-act="wishLookup">조회</button></div>
-    <label>제목 *<input id="wfTitle" required maxlength="200" value="${esc(pre.title || '')}"></label>
+    <div class="inrow"><input id="wfIsbn" inputmode="numeric" value="${esc(w.isbn || '')}" placeholder="선택"><button type="button" class="ghost" data-act="wishLookup">조회</button></div>
+    <label>제목 *<input id="wfTitle" required maxlength="200" value="${esc(w.title || '')}" data-cover="${esc(w.cover || '')}"></label>
     <div class="two">
-      <label>저자<input id="wfAuthors" maxlength="200" value="${esc(pre.authors || '')}"></label>
-      <label>출판사<input id="wfPub" maxlength="100" value="${esc(pre.publisher || '')}"></label>
+      <label>저자<input id="wfAuthors" maxlength="200" value="${esc(w.authors || '')}"></label>
+      <label>출판사<input id="wfPub" maxlength="100" value="${esc(w.publisher || '')}"></label>
     </div>
-    <label>구분</label>${radios('wfLang', [['ko', '한글책'], ['en', '영어책']], pre.lang || 'ko')}
-    <label>메모<input id="wfNote" maxlength="100" value="${esc(pre.note || '')}" placeholder="예: 시립도서관, 청구기호 813.8-ㄱ123"></label>
-    <label>누구<select id="wfWho">${profileOptions(state.current)}</select></label>
-    <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">추가</button></div>
+    <div id="wfLib" class="libbox"></div>
+    <div class="two">
+      <label>도서관<input id="wfLibName" maxlength="60" value="${esc(w.libName || '')}" placeholder="고르면 채워져요"></label>
+      <label>청구기호<input id="wfCall" maxlength="200" value="${esc(w.callNo || '')}" placeholder="고르면 채워져요"></label>
+    </div>
+    <label>빌리는 방법</label>${radios('wfWay', Object.entries(WAYS), w.way || 'direct')}
+    <label>구분</label>${radios('wfLang', [['ko', '한글책'], ['en', '영어책']], w.lang || 'ko')}
+    <label>메모<input id="wfNote" maxlength="100" value="${esc(w.note || '')}" placeholder="예: 2권부터 빌리기"></label>
+    <label>누구<select id="wfWho">${profileOptions(w.profileId || state.current)}</select></label>
+    <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">${isNew ? '추가' : '저장'}</button></div>
   </form>`;
+}
+function openWish(w) {
+  openSheet(wishForm(w)); renderWF(); $('#sheetBody').scrollTop = 0;
+  if (w && !WF.libs.length && WF.areas.length) wfFind();
 }
 
 function joinSheet() {
@@ -1339,54 +1988,173 @@ function pasteSheet() {
   setTimeout(() => $('#pasteText')?.focus(), 50);
 }
 
-/* ---------- scanner ---------- */
-const scan = { stream: null, timer: 0, zx: null, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0 };
+/* ---------- scanner ----------
+   잘 읽히게 하려고:
+   1) 주 카메라(초점 맞는 카메라)를 고르고 고해상도로 받음  2) 연속 초점 + 기본 2배 확대(가까이 대지 않아도 됨)
+   3) 화면을 누르면 그 자리에 초점  4) 가운데 띠 영역을 잘라서 인식 (전체 화면과 번갈아)
+   5) 그래도 안 되면 폰 기본 카메라로 사진을 찍어 읽기 */
+const scan = { stream: null, track: null, caps: {}, timer: 0, tipT: 0, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0, detect: null, cams: [], flip: false, found: false };
+const scv = document.createElement('canvas');
+const scx = scv.getContext('2d', { willReadFrequently: true });
+
+async function makeDetector() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const f = await BarcodeDetector.getSupportedFormats();
+      if (f.includes('ean_13')) { const d = new BarcodeDetector({ formats: ['ean_13'] }); return async src => (await d.detect(src)).map(x => x.rawValue); }
+    } catch { }
+  }
+  if (!window.ZXing) await loadScript(LIB.zxing);
+  const hints = new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  const reader = new ZXing.MultiFormatReader(); reader.setHints(hints);
+  return async canvas => {
+    try { const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas))); return [reader.decodeWithState(bmp).getText()]; }
+    catch { return []; }
+  };
+}
+// 영상 한 장면을 캔버스로 (full=false면 가운데 띠만)
+function grabFrame(full) {
+  const v = $('#video'); const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return null;
+  let sx = 0, sy = 0, cw = vw, ch = vh;
+  if (!full) { cw = Math.round(vw * 0.9); ch = Math.round(Math.min(vh, Math.max(vw * 0.45, vh * 0.3))); sx = (vw - cw) / 2; sy = (vh - ch) / 2; }
+  const k = Math.min(1, 1400 / cw);
+  scv.width = Math.round(cw * k); scv.height = Math.round(ch * k);
+  scx.drawImage(v, sx, sy, cw, ch, 0, 0, scv.width, scv.height);
+  return scv;
+}
+async function scanLoop() {
+  if (!scan.stream) return;
+  scan.flip = !scan.flip;
+  const c = grabFrame(scan.flip);
+  if (c) { try { for (const code of await scan.detect(c)) if (handleCode(code)) return; } catch { } }
+  if (scan.stream) scan.timer = setTimeout(scanLoop, 110);
+}
+function stopStream() { scan.stream?.getTracks().forEach(t => t.stop()); scan.stream = null; scan.track = null; }
+async function startCamera(deviceId) {
+  stopStream();
+  const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  const video = deviceId ? { ...size, deviceId: { exact: deviceId } } : { ...size, facingMode: { ideal: 'environment' } };
+  scan.stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  scan.track = scan.stream.getVideoTracks()[0];
+  const v = $('#video'); v.srcObject = scan.stream; await v.play().catch(() => { });
+  await tuneTrack();
+}
+async function backCams() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const back = devs.filter(d => /back|rear|environment|후면/i.test(d.label));
+  return back.length ? back : devs;
+}
+async function tuneTrack() {
+  const t = scan.track; if (!t) return;
+  const caps = scan.caps = t.getCapabilities?.() || {};
+  if (caps.focusMode?.includes('continuous')) await t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => { });
+  const zb = $('#zoomBox'), zr = $('#zoomRange');
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    const min = caps.zoom.min, max = Math.min(caps.zoom.max, 6);
+    zr.min = min; zr.max = max; zr.step = caps.zoom.step || 0.1;
+    const want = Math.min(max, Math.max(min, LS.get('bf-zoom', 2)));
+    zr.value = want; await setZoom(want); zb.hidden = false;
+  } else zb.hidden = true;
+  $('#torchBtn').hidden = !caps.torch;
+}
+async function setZoom(z) {
+  if (!scan.track) return;
+  await scan.track.applyConstraints({ advanced: [{ zoom: +z }] }).catch(() => { });
+  $('#zoomVal').textContent = (+z).toFixed(1) + '배';
+}
+async function focusAt(e) {
+  const t = scan.track, caps = scan.caps; if (!t) return;
+  const v = $('#video'), r = v.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  const ring = $('#focusRing'); ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px'; ring.hidden = false;
+  ring.classList.remove('go'); void ring.offsetWidth; ring.classList.add('go');
+  setTimeout(() => { ring.hidden = true; }, 900);
+  const adv = {};
+  if (caps.pointsOfInterest || caps.focusMode) adv.pointsOfInterest = [{ x, y }];
+  if (caps.focusMode?.includes('single-shot')) adv.focusMode = 'single-shot';
+  if (!Object.keys(adv).length) return;
+  await t.applyConstraints({ advanced: [adv] }).catch(() => { });
+  if (adv.focusMode) setTimeout(() => { if (scan.track === t && caps.focusMode?.includes('continuous')) t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => { }); }, 1500);
+}
+function scanTip() {
+  clearTimeout(scan.tipT);
+  scan.tipT = setTimeout(() => {
+    if ($('#scanner').hidden || scan.found) return;
+    $('#scanHint').innerHTML = '잘 안 읽히나요?<br><small>책을 15~20cm 떨어뜨리고 <b>확대</b>를 올리거나 화면을 눌러 초점을 맞춰 보세요. 그래도 안 되면 <b>사진으로 찍기</b>를 눌러 주세요.</small>';
+  }, 7000);
+}
 async function openScanner(mode = 'record') {
   if (!cur()) { toast('먼저 프로필을 만들어 주세요'); return; }
   closeSheet(true);
-  Object.assign(scan, { mode, seen: new Set(), last: 0, added: 0, bad: '' });
+  Object.assign(scan, { mode, seen: new Set(), last: 0, added: 0, bad: '', found: false, torch: false });
   $('#scanner').hidden = false; $('#scanner').classList.toggle('shelf', mode === 'shelf'); pushModal();
-  const hint = $('#scanHint'), video = $('#video');
-  hint.textContent = '카메라를 켜는 중…'; $('#torchBtn').hidden = true;
+  const hint = $('#scanHint');
+  hint.textContent = '카메라를 켜는 중…'; $('#torchBtn').hidden = true; $('#camBtn').hidden = true; $('#zoomBox').hidden = true;
   $('[data-act=typeIsbn]').hidden = mode === 'shelf';
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('nocam');
-    let detector = null;
-    if ('BarcodeDetector' in window) {
-      try { const f = await BarcodeDetector.getSupportedFormats(); if (f.includes('ean_13')) detector = new BarcodeDetector({ formats: ['ean_13'] }); } catch { }
+    scan.detect ||= await makeDetector();
+    const saved = LS.get('bf-cam', null);
+    try { await startCamera(saved); } catch (e) { if (saved) { LS.del('bf-cam'); await startCamera(null); } else throw e; }
+    if ($('#scanner').hidden) { stopStream(); return; }
+    // 카메라가 여러 개면 주 카메라(Android: "camera2 0")로 바꾸기. 초광각 카메라는 가까이 초점이 안 맞음
+    scan.cams = await backCams().catch(() => []);
+    if (!saved && scan.cams.length > 1) {
+      const curId = scan.track?.getSettings?.().deviceId;
+      const main = scan.cams.find(c => /camera2 0\b|camera 0\b/i.test(c.label));
+      if (main && main.deviceId !== curId) await startCamera(main.deviceId).catch(() => { });
     }
-    if (detector) {
-      scan.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-      if ($('#scanner').hidden) { scan.stream.getTracks().forEach(t => t.stop()); scan.stream = null; return; }
-      video.srcObject = scan.stream; await video.play();
-      const tick = async () => {
-        if (!scan.stream) return;
-        try { for (const c of await detector.detect(video)) if (handleCode(c.rawValue)) return; } catch { }
-        scan.timer = setTimeout(tick, 150);
-      };
-      tick();
-    } else {
-      if (!window.ZXing) await loadScript(LIB.zxing);
-      const hints = new Map(); hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
-      scan.zx = new ZXing.BrowserMultiFormatReader(hints, 200);
-      await scan.zx.decodeFromConstraints({ video: { facingMode: { ideal: 'environment' } } }, video, res => { if (res) handleCode(res.getText()); });
-      scan.stream = video.srcObject;
-    }
-    hint.textContent = mode === 'shelf' ? '책 바코드를 차례로 비추세요. 찍히는 대로 책장에 담겨요.' : '책 뒷면 바코드를 네모 안에 맞춰 주세요';
-    const track = scan.stream?.getVideoTracks?.()[0];
-    if (track?.getCapabilities?.().torch) $('#torchBtn').hidden = false;
+    $('#camBtn').hidden = scan.cams.length < 2;
+    hint.textContent = mode === 'shelf' ? '책 바코드를 차례로 비추세요. 찍히는 대로 책장에 담겨요.' : '바코드를 가운데 띠 안에 맞춰 주세요';
+    scanTip(); scanLoop();
   } catch (e) {
-    hint.textContent = e.name === 'NotAllowedError' ? '카메라 권한이 필요해요. 주소창 왼쪽 아이콘 → 권한에서 카메라를 허용해 주세요.'
-      : '카메라를 열 수 없어요. "한 권 직접 입력"이나 목록 불러오기를 써 주세요.';
+    console.error(e);
+    hint.innerHTML = (e.name === 'NotAllowedError' ? '카메라 권한이 필요해요. 주소창 왼쪽 아이콘 → 권한에서 카메라를 허용해 주세요.'
+      : '카메라를 열 수 없어요.') + '<br><small><b>사진으로 찍기</b>나 <b>번호 입력</b>을 써 주세요.</small>';
   }
+}
+async function switchCam() {
+  if (scan.cams.length < 2) return;
+  const curId = scan.track?.getSettings?.().deviceId;
+  const i = scan.cams.findIndex(c => c.deviceId === curId);
+  const next = scan.cams[(i + 1) % scan.cams.length];
+  try { await startCamera(next.deviceId); LS.set('bf-cam', next.deviceId); toast(`카메라 ${scan.cams.indexOf(next) + 1} / ${scan.cams.length}`); }
+  catch { toast('이 카메라는 열 수 없어요'); }
+  if (!scan.timer || !scan.stream) scanLoop();
+}
+// 폰 기본 카메라로 찍은 사진에서 읽기 (초점이 잘 맞음)
+async function decodePhoto(file) {
+  const hint = $('#scanHint'); hint.textContent = '사진에서 바코드를 찾는 중…';
+  try {
+    scan.detect ||= await makeDetector();
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+    const tries = [[0, 1600], [0, 1000], [90, 1600], [0, 2400]];
+    for (const [rot, maxSide] of tries) {
+      const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+      if (rot) { scv.width = h; scv.height = w; scx.save(); scx.translate(h, 0); scx.rotate(Math.PI / 2); scx.drawImage(bmp, 0, 0, w, h); scx.restore(); }
+      else { scv.width = w; scv.height = h; scx.drawImage(bmp, 0, 0, w, h); }
+      const code = (await scan.detect(scv)).map(c => String(c).replace(/\D/g, '')).find(isIsbn13);
+      if (code) {
+        if (scan.mode === 'shelf') { scan.seen.delete(code); scan.last = 0; }
+        handleCode(code);
+        if (scan.mode === 'shelf' && scan.track?.readyState === 'ended') { await startCamera(scan.track.getSettings?.().deviceId).catch(() => { }); scanLoop(); }
+        return;
+      }
+    }
+    hint.innerHTML = '사진에서 책 바코드를 못 찾았어요.<br><small>바코드가 화면에 크고 선명하게 나오게 다시 찍어 주세요.</small>';
+  } catch (e) { console.error(e); hint.textContent = '사진을 읽지 못했어요. 다시 찍어 주세요.'; }
 }
 function handleCode(raw) {
   if ($('#scanner').hidden) return true;
   const code = String(raw).replace(/\D/g, '');
   if (!isIsbn13(code)) {
-    if (code !== scan.bad) { scan.bad = code; $('#scanHint').textContent = '책 바코드가 아니에요. 978이나 979로 시작하는 바코드를 맞춰 주세요.'; }
+    if (code && code !== scan.bad) { scan.bad = code; $('#scanHint').textContent = '책 바코드가 아니에요. 978이나 979로 시작하는 바코드를 맞춰 주세요.'; }
     return false;
   }
+  scan.found = true; clearTimeout(scan.tipT);
   if (scan.mode === 'shelf') {
     if (scan.seen.has(code) || Date.now() - scan.last < 1200) return false;
     scan.seen.add(code); scan.last = Date.now();
@@ -1422,10 +2190,8 @@ async function shelfAddIsbn(isbn) {
 }
 function closeScanner(fromPop, keepHistory) {
   if ($('#scanner').hidden) return;
-  clearTimeout(scan.timer);
-  try { scan.zx?.reset(); } catch { }
-  scan.zx = null; scan.torch = false;
-  scan.stream?.getTracks?.().forEach(t => t.stop()); scan.stream = null;
+  clearTimeout(scan.timer); clearTimeout(scan.tipT); scan.timer = 0;
+  stopStream(); scan.torch = false;
   $('#video').srcObject = null; $('#scanner').hidden = true;
   if (scan.mode === 'shelf' && scan.added) toast(`책장에 ${scan.added}권 담았어요`);
   if (!fromPop && !keepHistory) popModal();
@@ -1451,6 +2217,7 @@ document.addEventListener('click', async e => {
   const nav = e.target.closest('[data-view]');
   if (nav) { state.view = nav.dataset.view; render(); scrollTo(0, 0); return; }
   if (e.target.id === 'sheet') { closeSheet(); return; }
+  if (e.target.id === 'video') { focusAt(e); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const id = btn.dataset.id;
   switch (btn.dataset.act) {
@@ -1458,10 +2225,43 @@ document.addEventListener('click', async e => {
     case 'closeScan': closeScanner(); break;
     case 'typeIsbn': closeScanner(false, true); openNewBook('', 'record'); break;
     case 'torch': {
-      const tr = scan.stream?.getVideoTracks()[0]; if (!tr) break;
-      scan.torch = !scan.torch; tr.applyConstraints({ advanced: [{ torch: scan.torch }] }).catch(() => { }); break;
+      const tr = scan.track; if (!tr) break;
+      scan.torch = !scan.torch; tr.applyConstraints({ advanced: [{ torch: scan.torch }] }).catch(() => { });
+      btn.classList.toggle('on', scan.torch); break;
     }
+    case 'switchCam': switchCam(); break;
+    case 'photo': $('#photoIn').click(); break;
     case 'manual': openNewBook('', 'record'); break;
+    // 영어영상
+    case 'videoAdd': openVideo(null); break;
+    case 'video': openVideo(id); break;
+    case 'durAdd': { const n = +btn.dataset.m; setDur(n ? durTotal() + n : 0); break; }
+    // 별점
+    case 'star': {
+      const box = btn.closest('.stars'); const inp = $('#' + box.dataset.for); let n = +btn.dataset.n;
+      if (+inp.value === n) n = 0;
+      inp.value = n || '';
+      box.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.n <= n));
+      box.querySelector('.snum').textContent = n ? n + '점' : '선택 안 함';
+      if (box.dataset.for === 'bkRate') {
+        const b = state.books.get($('#addRead')?.dataset.id); const who = $('#adWho')?.value || state.current;
+        if (b) {
+          const ratings = { ...(b.ratings || {}) }; if (n) ratings[who] = n; else delete ratings[who];
+          store.put('books', { ...b, ratings }); render();
+          toast(n ? `${state.profiles.get(who)?.name}님 별점 ${n}점` : '별점을 지웠어요');
+        }
+      }
+      break;
+    }
+    // 달력
+    case 'calDay': state.cal.sel = btn.dataset.d; renderHomeList(); break;
+    case 'calMove': {
+      const [y, m] = state.cal.month.split('-').map(Number); const d = new Date(y, m - 1 + (+btn.dataset.d), 1);
+      state.cal.month = ymd(d).slice(0, 7); renderHomeList(); break;
+    }
+    case 'calToday': state.cal = { month: today().slice(0, 7), sel: today() }; renderHomeList(); break;
+    case 'dayBook': state.presetDate = state.cal.sel; openNewBook('', 'record'); break;
+    case 'dayVideo': state.presetDate = state.cal.sel; openVideo(null); break;
     case 'lookup': {
       const isbn = toIsbn13($('#nbIsbn').value);
       if (!isbn) { toast('ISBN 13자리(또는 10자리)를 확인해 주세요'); break; }
@@ -1477,7 +2277,7 @@ document.addEventListener('click', async e => {
     case 'homeType': state.homeType = btn.dataset.v; state.homeLimit = 60; render(); break;
     case 'delRead': {
       const r = state.reads.get(id); if (!r) break;
-      if (confirm(`${fmtDate(r.date)} 기록(${recLabel(r)})을 지울까요?`)) { store.del('reads', id); render(); }
+      if (confirm(`${fmtDate(r.date)} ${isVideo(r) ? '영어영상 ' : ''}기록(${recLabel(r)})을 지울까요?`)) { store.del('reads', id); if ($('#videoForm')) closeSheet(); render(); }
       break;
     }
     case 'editBook': openSheet(bookForm({ mode: 'edit', b: state.books.get(id) })); break;
@@ -1500,7 +2300,8 @@ document.addEventListener('click', async e => {
       const b = state.books.get(id); const who = $('#adWho')?.value || state.current;
       const dup = [...state.wishes.values()].some(w => w.profileId === who && w.status !== 'done' && ((w.isbn && w.isbn === b.isbn) || (norm(w.title) === norm(b.title) && looseSame(b, w.authors, w.publisher))));
       if (dup) { toast('이미 빌릴 책 목록에 있어요'); break; }
-      store.put('wishes', { id: uid(), profileId: who, title: b.title, authors: b.authors || '', publisher: b.publisher || '', isbn: b.isbn || '', cover: b.cover || '', lang: bookLang(b), note: '', status: 'want', createdAt: Date.now() });
+      const nw = { id: uid(), profileId: who, title: b.title, authors: b.authors || '', publisher: b.publisher || '', isbn: b.isbn || '', cover: b.cover || '', lang: bookLang(b), note: '', status: 'want', createdAt: Date.now() };
+      store.put('wishes', nw); openWish(nw);
       toast(`${state.profiles.get(who)?.name}님 빌릴 책에 넣었어요`); break;
     }
     case 'pickProfile': pickProfileSheet(); break;
@@ -1509,7 +2310,7 @@ document.addEventListener('click', async e => {
     case 'editProfile': openSheet(profileForm(state.profiles.get(id))); break;
     case 'delProfile': {
       const p = state.profiles.get(id); const rs = readsOf(id); const ws = [...state.wishes.values()].filter(w => w.profileId === id);
-      if (!confirm(`'${p.name}' 프로필과 기록 ${rs.length}건, 빌릴 책 ${ws.length}권을 모두 지울까요? 되돌릴 수 없어요.`)) break;
+      if (!confirm(`'${p.name}' 프로필과 기록 ${rs.length}건, 빌릴 책 ${ws.length}권, 보상 ${rewardsOf(p).length}개를 모두 지울까요? 되돌릴 수 없어요.`)) break;
       rs.forEach(r => store.del('reads', r.id)); ws.forEach(w => store.del('wishes', w.id)); store.del('profiles', id);
       for (const c of state.challenges.values()) if (c.profileIds.includes(id)) store.put('challenges', { ...c, profileIds: c.profileIds.filter(x => x !== id) });
       ensureCurrent(); closeSheet(); render(); break;
@@ -1531,7 +2332,7 @@ document.addEventListener('click', async e => {
     case 'imAll': $$('.imlist input').forEach(c => c.checked = btn.dataset.v === '1'); updateImport(); break;
     case 'imDo': doImport(); break;
     // 빌릴 책
-    case 'wishAdd': openSheet(wishForm()); setTimeout(() => $('#wfTitle')?.focus(), 50); break;
+    case 'wishAdd': openWish(); setTimeout(() => $('#wfTitle')?.focus(), 50); break;
     case 'wishLookup': {
       const isbn = toIsbn13($('#wfIsbn').value);
       if (!isbn) { toast('ISBN 13자리(또는 10자리)를 확인해 주세요'); break; }
@@ -1542,11 +2343,47 @@ document.addEventListener('click', async e => {
       $('#wfTitle').value = info.title; $('#wfAuthors').value = info.authors || ''; $('#wfPub').value = info.publisher || '';
       setRadio('wfLang', ex ? bookLang(ex) : detectLang(info.title));
       $('#wfTitle').dataset.cover = info.cover || '';
+      if (WF.areas.length) wfFind();
       break;
     }
-    case 'wishBorrow': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, status: 'borrowed', borrowedAt: today() }); render(); } break; }
-    case 'wishDone': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, status: 'done', doneAt: today() }); render(); toast('반납한 책으로 옮겼어요'); } break; }
-    case 'wishBack': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, status: 'want', borrowedAt: '', doneAt: '' }); render(); } break; }
+    case 'wishEdit': { const w = state.wishes.get(id); if (w) openWish(w); break; }
+    case 'wishTab': state.lib.wtab = btn.dataset.v; render(); break;
+    case 'wishWay': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, way: w.way === btn.dataset.v ? '' : btn.dataset.v }); render(); } break; }
+    case 'wfArea': {
+      const v = btn.dataset.v; WF.areas = AREAS.map(a => a[0]).filter(c => c === v ? !WF.areas.includes(c) : WF.areas.includes(c));
+      LS.set('bf-areas', WF.areas); WF.run++; Object.assign(WF, { busy: '', msg: '', libs: [], cands: [] }); renderWF();
+      if (WF.areas.length && ($('#wfTitle').value.trim() || $('#wfIsbn').value.trim())) wfFind();
+      break;
+    }
+    case 'wfFind': wfFind(); break;
+    case 'wfCand': {
+      const c = WF.cands[+btn.dataset.i]; if (!c) break;
+      $('#wfIsbn').value = c.isbn; $('#wfTitle').value = c.title; $('#wfAuthors').value = c.authors; $('#wfPub').value = c.publisher; setRadio('wfLang', detectLang(c.title));
+      wfFind(); break;
+    }
+    case 'libKeySave': {
+      const k = $('#libKeyIn').value.trim(); if (!k) { toast('인증키를 붙여 넣어 주세요'); break; }
+      saveLibKey(k); toast('인증키를 저장했어요');
+      if ($('#wfLib')) { WF.keyOpen = false; WF.msg = ''; renderWF(); if (WF.areas.length && ($('#wfTitle').value.trim() || $('#wfIsbn').value.trim())) wfFind(); } else render();
+      break;
+    }
+    case 'libKeyDel': if (confirm('저장한 인증키를 지울까요?')) { saveLibKey(''); render(); } break;
+    case 'loanDays': $('#lnDue').value = ymd(addDays(parseYmd($('#lnFrom').value || today()), +btn.dataset.n)); break;
+    case 'loanMore': $('#lnDue').value = ymd(addDays(parseYmd($('#lnDue').value || today()), +btn.dataset.n)); break;
+    case 'wishDue': { const w = state.wishes.get(id); if (w) openSheet(loanForm(w)); break; }
+    case 'goLoan': goLoan(id); break;
+    case 'dueOn': {
+      if (await Notification.requestPermission() !== 'granted') { toast('알림이 허용되지 않았어요'); render(); break; }
+      LS.set('bf-due', true); render(); setupBg(); toast('반납 알림을 켰어요'); break;
+    }
+    case 'dueOff': LS.set('bf-due', false); render(); (await swReg())?.periodicSync?.unregister('due').catch(() => { }); toast('반납 알림을 껐어요'); break;
+    case 'dueTest': {
+      const reg = await swReg(); if (!reg) { toast('앱을 완전히 껐다 켠 뒤 다시 눌러 주세요'); break; }
+      reg.showNotification('도서관 책 반납 알림', { body: '알림이 이렇게 와요.', icon: 'icons/icon-192.png', tag: 'due-test' }).catch(() => toast('알림을 보내지 못했어요')); break;
+    }
+    case 'wishBorrow': { const w = state.wishes.get(id); if (w) openSheet(loanForm(w)); break; }
+    case 'wishDone': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, status: 'done', doneAt: today() }); render(); toast('반납 탭으로 옮겼어요'); } break; }
+    case 'wishBack': { const w = state.wishes.get(id); if (w) { store.put('wishes', { ...w, status: 'want', borrowedAt: '', dueAt: '', doneAt: '' }); render(); toast('빌릴 책 탭으로 옮겼어요'); } break; }
     case 'wishRead': {
       const w = state.wishes.get(id); if (!w) break;
       const b = ensureBookFromWish(w);
@@ -1575,15 +2412,64 @@ document.addEventListener('click', async e => {
     case 'chPreset': {
       openSheet(challengeForm(null)); const d = btn.dataset;
       $('#chName').value = d.l; setRadio('chUnit', d.u); setRadio('chMetric', d.m); $('#chTarget').value = d.n;
-      if (d.l.includes('영어')) setRadio('chType', 'en');
+      if (d.l.includes('영상')) setRadio('chType', 'video'); else if (d.l.includes('영어')) setRadio('chType', 'en');
       if (d.u === 'custom') $('#chEnd').focus();
       syncChForm(); break;
     }
     case 'chEdit': openSheet(challengeForm(state.challenges.get(id))); syncChForm(); break;
     case 'chDel': {
       const c = state.challenges.get(id);
-      if (c && confirm(`'${c.name}' 챌린지를 지울까요? 읽은 기록은 그대로 남아요.`)) { store.del('challenges', id); closeSheet(); render(); }
+      if (c && confirm(`'${c.name}' 챌린지를 지울까요?${c.claims?.length ? ` 이미 받은 보상 ${c.claims.length}번은 「받은 보상」에 남아요.` : ''} 읽은 기록은 그대로 남아요.`)) {
+        for (const pid of new Set((c.claims || []).map(x => x.pid))) // 받은 내역은 프로필로 옮겨 남김
+          saveReward(pid, { id: 'ch-' + id, src: c.name, text: c.reward || '', target: c.target, metric: c.metric, type: c.type, repeat: 'once', start: c.start || '', off: true, claims: c.claims.filter(x => x.pid === pid), createdAt: Date.now() });
+        store.del('challenges', id); closeSheet(); render(); }
       break;
+    }
+    // 보상
+    case 'msEdit': { const p = state.profiles.get(btn.dataset.pid); if (p) openSheet(msForm(p, btn.dataset.m)); break; }
+    case 'msMore': {
+      const pg = $('#msForm').dataset.m === 'pages';
+      $('#msRows').insertAdjacentHTML('beforeend', `<div class="msrow msnew"><span><input name="msAt" type="number" inputmode="numeric" min="1" placeholder="${pg ? '15' : '700'}" aria-label="단계">${pg ? '만 쪽' : '권'}</span>
+        <input name="msText" maxlength="60" placeholder="보상" aria-label="보상" autocomplete="off"></div>`);
+      $('#msRows').lastElementChild.querySelector('input').focus(); break;
+    }
+    case 'chClaim': {
+      const c = state.challenges.get(id), pid = btn.dataset.pid, key = c && chWait(c, pid)[0]; if (!key) break;
+      store.put('challenges', { ...c, claims: [...(c.claims || []), { id: uid(), pid, key, date: today(), text: c.reward }] });
+      render(); toast(`${state.profiles.get(pid)?.name}님이 '${c.reward}' 보상을 받았어요`); break;
+    }
+    case 'chUndo': {
+      const c = state.challenges.get(id); if (!c) break;
+      store.put('challenges', { ...c, claims: (c.claims || []).filter(x => x.id !== btn.dataset.cid) });
+      render(); toast('받기 전으로 되돌렸어요'); break;
+    }
+    case 'partyTest': { const p = cur(); if (p) celebrate([{ p, goals: [['누적 1만 쪽', '달성']], gifts: ['여기에 적어 둔 보상이 나와요'] }]); break; }
+    case 'partyClose': closeParty(); break;
+    case 'partyGo': closeParty(); closeSheet(); state.view = 'stats'; state.stats.tab = 'rw'; render(); scrollTo(0, 0); break;
+    case 'goRw': state.view = 'stats'; state.stats.tab = 'rw'; render(); scrollTo(0, 0); break;
+    case 'rwAdd': openSheet(rewardForm(null, btn.dataset.pid)); setTimeout(() => $('#rwText')?.focus(), 50); break;
+    case 'rwEdit': { const rw = state.profiles.get(btn.dataset.pid)?.rewards?.[id]; if (rw) openSheet(rewardForm(rw, btn.dataset.pid)); break; }
+    case 'rwClaim': {
+      const pid = btn.dataset.pid, rw = state.profiles.get(pid)?.rewards?.[id]; if (!rw || !rwState(rw, pid).wait) break;
+      saveReward(pid, { ...rw, claims: [...(rw.claims || []), { id: uid(), date: today(), text: rw.text }] });
+      render(); toast(`${state.profiles.get(pid).name}님이 '${rw.text}' 보상을 받았어요`); break;
+    }
+    case 'rwUndo': {
+      const pid = btn.dataset.pid, p = state.profiles.get(pid), rw = p?.rewards?.[id]; if (!rw) break;
+      const claims = (rw.claims || []).filter(c => c.id !== btn.dataset.cid);
+      if (rw.off && !confirm('이미 지운 보상이라 받은 내역에서 완전히 사라져요. 지울까요?')) break;
+      if (rw.off && !claims.length) { const rewards = { ...p.rewards }; delete rewards[id]; store.put('profiles', { ...p, rewards }); }
+      else saveReward(pid, { ...rw, claims });
+      render(); toast(rw.off ? '받은 내역에서 지웠어요' : '받기 전으로 되돌렸어요'); break;
+    }
+    case 'goGot': state.stats.tab = 'got'; state.stats.gotWho = btn.dataset.pid; render(); scrollTo(0, 0); break;
+    case 'gotWho': state.stats.gotWho = btn.dataset.v; render(); break;
+    case 'rwDel': {
+      const p = state.profiles.get(btn.dataset.pid), rw = p?.rewards?.[id]; if (!rw) break;
+      const n = (rw.claims || []).length;
+      if (!confirm(`'${rw.text}' 보상을 지울까요?${n ? ` 이미 받은 내역 ${n}번은 「받은 보상」에 남아요.` : ''} 읽은 기록은 그대로 남아요.`)) break;
+      const rewards = { ...p.rewards }; if (n) rewards[id] = { ...rw, off: true }; else delete rewards[id];
+      store.put('profiles', { ...p, rewards }); closeSheet(); render(); toast('보상을 지웠어요'); break;
     }
     // 가족 · 백업
     case 'createFamily':
@@ -1600,6 +2486,7 @@ document.addEventListener('click', async e => {
     case 'export': {
       const data = { app: 'bookfoot', version: 3, exportedAt: new Date().toISOString() };
       for (const c of COLS) data[c] = [...state[c].values()];
+      data.profiles = data.profiles.map(({ libKey: _, ...p }) => p); // 인증키는 백업 파일에 넣지 않음
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
       a.download = `책발자국-백업-${today()}.json`; document.body.appendChild(a); a.click(); a.remove();
@@ -1612,7 +2499,12 @@ document.addEventListener('click', async e => {
 
 document.addEventListener('submit', e => {
   e.preventDefault();
-  const f = e.target;
+  const before = ['bookForm', 'addRead', 'videoForm'].includes(e.target.id) ? achSnap() : null;
+  onSubmit(e.target);
+  if (before) celebrate(achDiff(before));
+});
+function onSubmit(f) {
+  if (f.id === 'msForm') saveMs(f);
   if (f.id === 'onbForm') {
     const name = $('#onbName').value.trim(); if (!name) return;
     const p = { id: uid(), name, color: COLORS[0], createdAt: Date.now() };
@@ -1653,6 +2545,11 @@ document.addEventListener('submit', e => {
       id = isbn || 'm-' + uid();
       store.put('books', { id, isbn: isbn || '', ...fields, pubdate: $('#nbCoverBox')?.dataset.pub || '', createdAt: Date.now() });
     }
+    const rate = num($('#nbRate')?.value);
+    if (rate) {
+      const who = $('#nbRec')?.checked ? $('#nbWho').value : state.current; const bb = state.books.get(id);
+      store.put('books', { ...bb, ratings: { ...(bb.ratings || {}), [who]: rate } });
+    }
     let msg = owned ? `${LANG_LABEL[lang]} 책장에 넣었어요` : '저장했어요';
     if ($('#nbRec')?.checked) {
       const rec = saveRecord('nb', id);
@@ -1668,17 +2565,41 @@ document.addEventListener('submit', e => {
     const rec = saveRecord('ad', f.dataset.id);
     if (rec) { toast(recToast(rec)); render(); prefillRec('ad', f.dataset.id); }
   }
+  if (f.id === 'videoForm') {
+    const minutes = durTotal();
+    if (!minutes) { toast('시청 시간을 적어 주세요'); $('#vfM').focus(); return; }
+    if (minutes > 24 * 60) { toast('하루 24시간을 넘을 수 없어요'); return; }
+    const old = state.reads.get(f.dataset.id);
+    const rec = { ...(old || { id: uid(), createdAt: Date.now() }), kind: 'video', status: 'done', profileId: $('#vfWho').value, date: $('#vfDate').value || today(),
+      title: $('#vfTitle').value.trim(), minutes, rating: num($('#vfRate').value) || null, note: $('#vfNote').value.trim() };
+    store.put('reads', rec);
+    closeSheet(); state.cal.sel = rec.date; state.cal.month = rec.date.slice(0, 7); render();
+    toast(`${state.profiles.get(rec.profileId)?.name}님 영어영상 ${fmtMin(minutes)} ${old ? '고쳤어요' : '기록했어요'}`);
+  }
   if (f.id === 'wishForm') {
     const title = $('#wfTitle').value.trim(); if (!title) return;
     const isbn = toIsbn13($('#wfIsbn').value) || '';
     const who = $('#wfWho').value;
+    const old = state.wishes.get(f.dataset.id) || { id: uid(), status: 'want', createdAt: Date.now() };
+    const libName = $('#wfLibName').value.trim(), lib = WF.libs.find(l => l.code === WF.sel && l.name === libName);
     store.put('wishes', {
-      id: uid(), profileId: who, title, authors: $('#wfAuthors').value.trim(), publisher: $('#wfPub').value.trim(), isbn, cover: $('#wfTitle').dataset.cover || '',
-      lang: radioVal('wfLang') || detectLang(title), note: $('#wfNote').value.trim(), status: 'want', createdAt: Date.now()
+      ...old, profileId: who, title, authors: $('#wfAuthors').value.trim(), publisher: $('#wfPub').value.trim(), isbn, cover: $('#wfTitle').dataset.cover || '',
+      lang: radioVal('wfLang') || detectLang(title), note: $('#wfNote').value.trim(), way: radioVal('wfWay') || '',
+      areas: WF.areas, libs: WF.libs.map(({ code, name, area, call, room, home }) => ({ code, name, area, call, room, home })),
+      libCode: lib?.code || '', libName, callNo: $('#wfCall').value.trim(), room: lib?.room || ''
     });
-    closeSheet(); state.lib.tab = 'wish';
+    closeSheet(); state.view = 'library'; state.lib.tab = 'wish'; state.lib.wtab = old.status;
     if (who !== state.current) { state.current = who; LS.set('bf-current', who); }
-    render(); toast('빌릴 책에 추가했어요');
+    render(); toast(f.dataset.id ? '저장했어요' : '빌릴 책에 추가했어요');
+  }
+  if (f.id === 'loanForm') {
+    const w = state.wishes.get(f.dataset.id); if (!w) return;
+    const borrowedAt = $('#lnFrom').value, dueAt = $('#lnDue').value;
+    if (!borrowedAt || !dueAt) return;
+    if (dueAt < borrowedAt) { toast('반납 예정일이 빌린 날보다 빨라요'); return; }
+    const isNew = w.status !== 'borrowed';
+    store.put('wishes', { ...w, status: 'borrowed', borrowedAt, dueAt });
+    closeSheet(); state.lib.wtab = 'borrowed'; render(); toast(isNew ? '대출 완료 탭으로 옮겼어요' : '반납일을 바꿨어요');
   }
   if (f.id === 'chForm') {
     const name = $('#chName').value.trim(); const unit = radioVal('chUnit');
@@ -1689,16 +2610,26 @@ document.addEventListener('submit', e => {
     if (unit === 'custom' && !end) { toast('끝나는 날을 정해 주세요'); return; }
     if (end && end < start) { toast('끝나는 날이 시작일보다 빨라요'); return; }
     if (!ids.length) { toast('참여할 가족을 한 명 이상 골라 주세요'); return; }
-    const old = state.challenges.get(f.dataset.id);
-    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all', profileIds: ids });
+    const old = state.challenges.get(f.dataset.id), reward = $('#chReward').value.trim();
+    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all', profileIds: ids, reward, rewardFrom: reward ? (old?.reward && old.rewardFrom) || today() : '' });
     closeSheet(); state.view = 'stats'; state.stats.tab = 'ch'; render(); toast('챌린지를 저장했어요');
+  }
+  if (f.id === 'rwForm') {
+    const text = $('#rwText').value.trim(); if (!text) { toast('보상을 적어 주세요'); return; }
+    const old = state.profiles.get(f.dataset.pid)?.rewards?.[f.dataset.id];
+    const pids = f.dataset.id ? [f.dataset.pid] : $$('[name=rwWho]:checked').map(x => x.value);
+    if (!pids.length) { toast('보상을 받을 가족을 골라 주세요'); return; }
+    const target = num($('#rwTarget').value); if (!target) { toast('목표 독서량을 적어 주세요'); return; }
+    const cond = old?.claims?.length ? {} : { target, metric: radioVal('rwMetric') || 'books', type: radioVal('rwType') || 'all', repeat: radioVal('rwRepeat') || 'once', start: $('#rwStart').value || today() };
+    for (const pid of pids) saveReward(pid, { ...(old || { id: uid(), createdAt: Date.now(), claims: [] }), text, ...cond });
+    closeSheet(); state.view = 'stats'; state.stats.tab = 'rw'; render(); toast('보상을 저장했어요');
   }
   if (f.id === 'joinForm') {
     const code = normCode($('#joinCode').value);
     if (code.length !== 12) { toast('12자리 코드를 확인해 주세요'); return; }
     startFamily(code, true);
   }
-});
+}
 
 let sameT = 0;
 document.addEventListener('input', e => {
@@ -1707,6 +2638,9 @@ document.addEventListener('input', e => {
   if (t.id === 'lq') { state.lib.q = t.value; state.lib.limit = 100; renderShelfList(); }
   if (['nbTitle', 'nbAuthors', 'nbPub', 'nbIsbn'].includes(t.id)) { clearTimeout(sameT); sameT = setTimeout(updateSameBox, 250); }
   if (/^(ad|nb)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
+  if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
+  if (t.id === 'vfH' || t.id === 'vfM') durTotal();
+  if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
   if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : null); }
 });
 function progressOfForm(pfx) {
@@ -1718,11 +2652,22 @@ document.addEventListener('change', async e => {
   if (t.id === 'adWho' && sheetRefresh) { $('#adFrom').value = ''; $('#adTo').value = ''; sheetRefresh(); prefillRec('ad', $('#addRead').dataset.id); }
   if (t.name === 'adKind' || t.name === 'adStatus') prefillRec('ad', $('#addRead')?.dataset.id);
   if (t.name === 'nbKind' || t.name === 'nbStatus' || t.id === 'nbWho') prefillRec('nb', null);
+  if (t.name === 'wfSel') wfPick(t.value);
   if (t.id === 'libAudio') { state.lib.audio = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
   if (t.id === 'nbRec') $('#recFields').hidden = !t.checked;
   if (t.name === 'chUnit') syncChForm();
+  // 챌린지·보상: '분'은 영어영상만, '권·쪽'은 책만 세므로 서로 맞춰 줌
+  const goal = /^(ch|rw)(Type|Metric)$/.exec(t.name || '');
+  if (goal) {
+    const [, pfx, part] = goal, type = radioVal(pfx + 'Type'), min = radioVal(pfx + 'Metric') === 'minutes';
+    if (part === 'Type' && type === 'video' && !min) setRadio(pfx + 'Metric', 'minutes');
+    if (part === 'Type' && type !== 'video' && min) setRadio(pfx + 'Metric', 'books');
+    if (part === 'Metric' && min && type !== 'video') setRadio(pfx + 'Type', 'video');
+    if (part === 'Metric' && !min && type === 'video') setRadio(pfx + 'Type', 'all');
+  }
   if (t.id === 'imLang' || t.closest?.('.imlist')) updateImport();
+  if (t.id === 'photoIn') { const file = t.files[0]; t.value = ''; if (file) decodePhoto(file); }
   if (t.id === 'shelfFile') { const file = t.files[0]; t.value = ''; if (file) importBooks(file); }
   if (t.id === 'importFile') {
     const file = t.files[0]; if (!file) return;
@@ -1730,7 +2675,13 @@ document.addEventListener('change', async e => {
       const d = JSON.parse(await file.text());
       if (!['profiles', 'books', 'reads'].every(c => Array.isArray(d[c]))) throw new Error('형식');
       if (!confirm(`프로필 ${d.profiles.length}개, 책 ${d.books.length}권, 기록 ${d.reads.length}건${d.wishes ? `, 빌릴 책 ${d.wishes.length}권` : ''}${d.challenges ? `, 챌린지 ${d.challenges.length}개` : ''}을 불러와 합칠까요?`)) return;
-      for (const c of COLS) for (const o of (d[c] || [])) if (o && o.id) store.put(c, o);
+      for (const c of COLS) for (const o of (d[c] || [])) if (o && o.id) {
+        // 보상이 없던 예전 백업을 불러와도 지금 보상이 사라지지 않게 합침
+        const now = state[c].get(o.id);
+        if (c === 'profiles' && now) store.put(c, { ...o, ...(now.libKey ? { libKey: now.libKey } : {}), ...(now.rewards ? { rewards: { ...now.rewards, ...(o.rewards || {}) } } : {}) });
+        else if (c === 'challenges' && now) store.put(c, { ...now, ...o });
+        else store.put(c, o);
+      }
       ensureCurrent(); render(); toast('불러왔어요');
     } catch { toast('백업 파일을 읽을 수 없어요'); }
     t.value = '';
@@ -1746,5 +2697,13 @@ if (fam && HAS_FB) {
   connectCloud(fam).catch(e => { console.error(e); setSync('error'); state.loaded = true; render(); toast('가족 저장소에 연결하지 못했어요'); });
 }
 state.stats.who = state.current || 'all';
+// 반납 알림을 눌러 열었으면 대출 완료 탭으로
+if (new URLSearchParams(location.search).get('go') === 'loan') { history.replaceState(history.state, '', location.pathname); state.view = 'library'; state.lib.tab = 'wish'; state.lib.wtab = 'borrowed'; }
 render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { });
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'goLoan') { closeSheet(); goLoan(e.data.pid); } });
+  if (dueOn()) setupBg();
+  // 앱을 켜 둔 채 날짜가 바뀌었을 때도 다시 확인
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncDue(); });
+}
