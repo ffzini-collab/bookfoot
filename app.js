@@ -56,17 +56,17 @@ function pagesOf(r) {
 }
 const isVideo = r => r.kind === 'video';
 const isBookDone = r => !isVideo(r) && isDone(r);
-const minutesOf = r => isVideo(r) ? (+r.minutes || 0) : 0;
+const minutesOf = r => +r.minutes || 0; // 책 기록은 시간을 적지 않았으면 0
 const typeOf = r => isVideo(r) ? 'video' : bookLang(state.books.get(r.bookId)) === 'ko' ? 'ko' : (kindOf(r) === 'listen' ? 'listen' : 'en');
 const TYPES = {
   ko: { label: '한글책', color: 'var(--red)' },
-  en: { label: '영어 읽기', color: 'var(--blue)' },
+  en: { label: '영어책', color: 'var(--blue)' },
   listen: { label: '집중듣기', color: 'var(--sun)' },
   video: { label: '영어영상', color: 'var(--violet)' }
 };
 const TYPE_ORDER = ['ko', 'en', 'listen', 'video'];
 const tagCls = ty => ({ ko: 'ko', en: 'en', listen: 'ls', video: 'vd' }[ty]);
-// 시청 시간 표시
+// 시간 표시
 const fmtMin = m => { m = Math.round(+m || 0); const h = Math.floor(m / 60), mm = m % 60; return h ? `${h}시간${mm ? ' ' + mm + '분' : ''}` : `${mm}분`; };
 const fmtMinShort = m => { m = Math.round(+m || 0); return m >= 60 ? `${Math.floor(m / 60)}<em>시간</em>${m % 60 ? ` ${m % 60}<em>분</em>` : ''}` : `${m}<em>분</em>`; };
 // 별점 (책은 가족별 book.ratings[profileId], 영상은 기록마다 rating)
@@ -78,7 +78,7 @@ function starInput(id, v) {
     <input type="hidden" id="${id}" value="${v || ''}"><span class="snum">${v ? v + '점' : '선택 안 함'}</span></div>`;
 }
 const LANG_LABEL = { ko: '한글책', en: '영어책' };
-const METRIC = { books: { label: '권수', short: '권수', unit: '권' }, pages: { label: '쪽수', short: '쪽수', unit: '쪽' }, minutes: { label: '영상 시간', short: '시간', unit: '분' }, reads: { label: '기록 횟수', short: '횟수', unit: '회' } };
+const METRIC = { books: { label: '권수', short: '권수', unit: '권' }, pages: { label: '쪽수', short: '쪽수', unit: '쪽' }, minutes: { label: '시간', short: '시간', unit: '분' }, reads: { label: '기록 횟수', short: '횟수', unit: '회' } };
 const valueOf = (r, m) => m === 'minutes' ? minutesOf(r) : isVideo(r) ? (m === 'reads' ? 1 : 0) : m === 'pages' ? pagesOf(r) : m === 'books' ? (isDone(r) ? 1 : 0) : 1;
 const fmtVal = (v, m) => m === 'minutes' ? fmtMin(v) : v.toLocaleString() + METRIC[m].unit;
 const bookSub = b => [b?.authors, b?.publisher].filter(Boolean).join(' · ');
@@ -100,6 +100,31 @@ function toast(msg) {
 }
 function loadScript(src) {
   return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+}
+
+/* ---------- 새 버전 확인 ---------- */
+const APP_VER = '4.6';
+const BUILD = 'bookfoot-v10'; // sw.js의 V와 똑같이 맞춰요
+const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
+let checkedAt = Date.now();
+async function checkUpdate() {
+  if (document.hidden || Date.now() - checkedAt < CHECK_GAP) return;
+  checkedAt = Date.now();
+  try { await (await navigator.serviceWorker.getRegistration())?.update(); } catch { } // 오프라인이면 다음에 다시
+}
+// 새 버전이 준비되면 화면을 멋대로 바꾸지 않고 알림 띠만 보여 줘요. (입력하던 내용이 사라지지 않게)
+function onNewWorker() {
+  const sw = navigator.serviceWorker.controller; if (!sw) return;
+  const ch = new MessageChannel();
+  ch.port1.onmessage = e => { if (e.data !== BUILD) showUpdateBar(); };
+  sw.postMessage({ type: 'ver' }, [ch.port2]);
+}
+function showUpdateBar() {
+  if ($('#updateBar')) return;
+  const b = document.createElement('div');
+  b.id = 'updateBar'; b.className = 'updbar'; b.setAttribute('role', 'status');
+  b.innerHTML = '<span>새 버전이 나왔어요</span><button data-act="reload">새로고침</button>';
+  document.body.append(b);
 }
 
 /* ---------- state ---------- */
@@ -302,8 +327,9 @@ function recLabel(r) {
   if (isVideo(r)) return fmtMin(r.minutes);
   const verbIng = kindOf(r) === 'listen' ? '듣는 중' : '읽는 중';
   const range = r.fromPage && r.toPage ? `${r.fromPage}~${r.toPage}쪽` : '';
-  if (!isDone(r)) return `${verbIng}${range ? ' · ' + range : ''}`;
-  return `완료${range ? ' · ' + range : (pagesOf(r) ? ' · ' + pagesOf(r) + '쪽' : '')}`;
+  const min = minutesOf(r) ? ' · ' + fmtMin(r.minutes) : '';
+  if (!isDone(r)) return `${verbIng}${range ? ' · ' + range : ''}${min}`;
+  return `완료${range ? ' · ' + range : (pagesOf(r) ? ' · ' + pagesOf(r) + '쪽' : '')}${min}`;
 }
 
 /* ---------- render ---------- */
@@ -343,7 +369,7 @@ function renderHome() {
     <div class="hero" style="--pc:${esc(p.color)}">
       <div><small>${esc(p.name)}의 이번 달 완료</small><strong>${mBooks}<em>권</em></strong></div>
       <div class="hs"><b>${mPages.toLocaleString()}</b><span>이번 달 쪽수</span></div>
-      <div class="hs"><b>${fmtMinShort(mMin)}</b><span>이번 달 영상</span></div>
+      <div class="hs"><b>${fmtMinShort(mMin)}</b><span>이번 달 시간</span></div>
       <div class="split">${TYPE_ORDER.map(k => `<span><i style="background:${k === 'ko' ? '#fff' : TYPES[k].color}"></i>${TYPES[k].label} <b>${by[k]}${k === 'video' ? '회' : '권'}</b></span>`).join('')}</div>
     </div>
     ${dues ? `<div class="minich">${dues}</div>` : ''}
@@ -382,7 +408,7 @@ function recRow(r, ord = {}) {
   const b = state.books.get(r.bookId); const ty = typeOf(r);
   return `<li><button class="row" data-act="book" data-id="${esc(r.bookId)}" data-kind="${kindOf(r)}">${cover(b)}
     <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${esc(bookSub(b))}</small>
-    <small>${ty !== 'ko' ? `<span class="tag ${tagCls(ty)}">${TYPES[ty].label}</span>${lvTags(b)}` : ''}<span class="st ${isDone(r) ? 'done' : 'ing'}">${esc(recLabel(r))}</span>${starsMini(ratingOf(b, r.profileId))}</small></span>
+    <small class="wrap">${ty !== 'ko' ? `<span class="tag ${tagCls(ty)}">${TYPES[ty].label}</span>${lvTags(b)}` : ''}<span class="st ${isDone(r) ? 'done' : 'ing'}">${esc(recLabel(r))}</span>${starsMini(ratingOf(b, r.profileId))}</small></span>
     ${ord[r.id] > 1 ? `<span class="badge ${ty === 'listen' ? 'ls' : 're'}">${ord[r.id]}번째</span>` : ''}</button></li>`;
 }
 
@@ -415,7 +441,7 @@ function renderHomeList() {
         <span class="badges"><span class="badge vd">${v.n}회 · ${esc(fmtMin(v.min))}</span></span></div></li>`;
       const b = state.books.get(id);
       return `<li><button class="row" data-act="book" data-id="${esc(id)}">${cover(b)}
-        <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${langTag(bookLang(b))}${lvTags(b)}${esc(bookSub(b))}</small><small>마지막 ${fmtDate(v.last)}${v.pages ? ` · 모두 ${v.pages.toLocaleString()}쪽` : ''}${starsMini(ratingOf(b, p.id))}</small></span>
+        <span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small>${langTag(bookLang(b))}${lvTags(b)}${esc(bookSub(b))}</small><small>마지막 ${fmtDate(v.last)}${v.pages ? ` · 모두 ${v.pages.toLocaleString()}쪽` : ''}${v.min ? ` · ${fmtMin(v.min)}` : ''}${starsMini(ratingOf(b, p.id))}</small></span>
         <span class="badges">${v.read ? `<span class="badge${v.read > 1 ? ' re' : ''}">${bookLang(b) === 'en' ? '읽기 ' : ''}완료 ${v.read}</span>` : ''}${v.listen ? `<span class="badge ls">듣기 완료 ${v.listen}</span>` : ''}${!v.read && !v.listen ? '<span class="badge">진행 중</span>' : ''}</span></button></li>`;
     }).join('')}</ul>` : '<p class="empty">해당하는 기록이 없어요.</p>';
     return;
@@ -471,7 +497,6 @@ function calendarHtml(list) {
 function videoForm(r) {
   const isNew = !r; r = r || {};
   const titles = [...new Set([...state.reads.values()].filter(x => isVideo(x) && x.title).sort((a, b) => -byDate(a, b)).map(x => x.title))].slice(0, 40);
-  const h = r.minutes ? Math.floor(r.minutes / 60) : '', m = r.minutes ? r.minutes % 60 : '';
   return `<h2>${isNew ? '영어영상 기록' : '영어영상 기록 수정'}</h2>
   <form id="videoForm" data-id="${esc(r.id || '')}">
     <label>제목 (선택)<input id="vfTitle" list="vfTitles" maxlength="100" value="${esc(r.title || '')}" placeholder="예: Peppa Pig, Octonauts" autocomplete="off"></label>
@@ -481,25 +506,33 @@ function videoForm(r) {
       <label>누가<select id="vfWho">${profileOptions(r.profileId || state.current)}</select></label>
     </div>
     <label>시청 시간</label>
-    <div class="dur"><input id="vfH" type="number" inputmode="numeric" min="0" max="24" value="${h || ''}" placeholder="0" aria-label="시간"><span>시간</span>
-      <input id="vfM" type="number" inputmode="numeric" min="0" max="600" value="${m === '' ? '' : m}" placeholder="0" aria-label="분"><span>분</span><b id="vfSum"></b></div>
-    <div class="chips quick">${[[10, '+10분'], [20, '+20분'], [30, '+30분'], [60, '+1시간']].map(([n, l]) => `<button type="button" data-act="durAdd" data-m="${n}">${l}</button>`).join('')}
-      <button type="button" data-act="durAdd" data-m="0">지우기</button></div>
+    ${durHtml('vf', r.minutes)}
     <label>별점 (선택)</label>${starInput('vfRate', r.rating)}
     <label>메모 (선택)<input id="vfNote" maxlength="100" value="${esc(r.note || '')}" placeholder="예: 넷플릭스 시즌2 3화, 자막 없이"></label>
     <div class="btns">${isNew ? '' : `<button type="button" class="danger" data-act="delRead" data-id="${esc(r.id)}">삭제</button>`}
       <button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
   </form>`;
 }
-function durTotal() {
-  const h = Math.max(0, parseInt($('#vfH')?.value, 10) || 0), m = Math.max(0, parseInt($('#vfM')?.value, 10) || 0);
-  const t = h * 60 + m; const el = $('#vfSum'); if (el) el.textContent = t ? '= ' + fmtMin(t) : '';
+/* 시간 입력칸. pfx: 'vf'(영상) | 'ad'(책 화면) | 'nb'(새 책) */
+function durHtml(pfx, minutes) {
+  const t = +minutes || 0;
+  return `<div class="dur"><input id="${pfx}H" type="number" inputmode="numeric" min="0" max="24" value="${Math.floor(t / 60) || ''}" placeholder="0" aria-label="시간"><span>시간</span>
+      <input id="${pfx}M" type="number" inputmode="numeric" min="0" max="600" value="${t ? t % 60 : ''}" placeholder="0" aria-label="분"><span>분</span><b id="${pfx}DurSum"></b></div>
+    <div class="chips quick">${[[10, '+10분'], [20, '+20분'], [30, '+30분'], [60, '+1시간']].map(([n, l]) => `<button type="button" data-act="durAdd" data-p="${pfx}" data-m="${n}">${l}</button>`).join('')}
+      <button type="button" data-act="durAdd" data-p="${pfx}" data-m="0">지우기</button></div>`;
+}
+function durTotal(pfx) {
+  const h = Math.max(0, parseInt($(`#${pfx}H`)?.value, 10) || 0), m = Math.max(0, parseInt($(`#${pfx}M`)?.value, 10) || 0);
+  const t = h * 60 + m; const el = $(`#${pfx}DurSum`); if (el) el.textContent = t ? '= ' + fmtMin(t) : '';
   return t;
 }
-function setDur(t) { t = Math.max(0, t); $('#vfH').value = Math.floor(t / 60) || ''; $('#vfM').value = t % 60 || (t ? 0 : ''); durTotal(); }
+function setDur(pfx, t) {
+  if (!$(`#${pfx}H`)) return;
+  t = Math.max(0, t); $(`#${pfx}H`).value = Math.floor(t / 60) || ''; $(`#${pfx}M`).value = t ? t % 60 : ''; durTotal(pfx);
+}
 function openVideo(id) {
   const r = id ? state.reads.get(id) : null;
-  openSheet(videoForm(r)); durTotal();
+  openSheet(videoForm(r)); durTotal('vf');
   if (!r) setTimeout(() => $('#vfTitle')?.focus(), 50);
 }
 
@@ -871,9 +904,9 @@ function renderStats() {
   const a = ymd(start), z = ymd(end), t = today();
   const rsAll = [...state.reads.values()].filter(r => r.date >= a && r.date <= z && (s.who === 'all' || r.profileId === s.who));
   const rs = s.type === 'all' ? rsAll : rsAll.filter(r => typeOf(r) === s.type);
-  // 영상은 시간·횟수로, 책 종류는 권·쪽·횟수로 보기
-  if (s.type === 'video' && (s.metric === 'books' || s.metric === 'pages')) s.metric = 'minutes';
-  if (['ko', 'en', 'listen'].includes(s.type) && s.metric === 'minutes') s.metric = 'books';
+  // 영상에는 권·쪽이 없어서 시간으로 보여 주고, 다른 종류로 가면 보던 기준으로 돌아옴
+  if (s.type === 'video' && (s.metric === 'books' || s.metric === 'pages')) { s.back = s.metric; s.metric = 'minutes'; }
+  else if (s.type !== 'video' && s.back) { s.metric = s.back; s.back = null; }
   const M = s.metric, U = METRIC[M].unit;
   const total = rs.reduce((x, r) => x + valueOf(r, M), 0);
   const doneBooks = rs.filter(isBookDone);
@@ -885,8 +918,8 @@ function renderStats() {
   const inPeriod = t >= a && t <= z;
   const P = { day: '일', week: '주', month: '월', quarter: '분기', year: '년' };
   const TT = s.type === 'all' ? TYPE_ORDER : [s.type];
-  // 이 기준에서 값이 생기는 종류만 (권·쪽 → 책 종류, 영상 시간 → 영상)
-  const TTm = s.type !== 'all' ? TT : M === 'minutes' ? ['video'] : M === 'reads' ? TYPE_ORDER : ['ko', 'en', 'listen'];
+  // 이 기준에서 값이 생기는 종류만 (권·쪽 → 책 종류, 시간·횟수 → 모두)
+  const TTm = s.type !== 'all' ? TT : M === 'minutes' || M === 'reads' ? TYPE_ORDER : ['ko', 'en', 'listen'];
   const by = { ko: 0, en: 0, listen: 0, video: 0 }; for (const r of rs) by[typeOf(r)] += valueOf(r, M);
   const isVid = s.type === 'video';
 
@@ -899,10 +932,10 @@ function renderStats() {
       ${s.type === 'all' && TTm.length > 1 ? TTm.map(k => `<div class="tt" style="--tc:${TYPES[k].color}"><b>${M === 'minutes' ? fmtMin(by[k]) : by[k].toLocaleString()}</b><span>${TYPES[k].label} ${M === 'minutes' ? '' : U}</span></div>`).join('') : ''}
       ${M !== 'books' ? `<div><b>${doneBooks.length}</b><span>완료 권수</span></div>` : ''}
       ${M !== 'pages' ? `<div><b>${pages.toLocaleString()}</b><span>읽은 쪽수</span></div>` : ''}
-      ${M !== 'minutes' && s.type === 'all' ? `<div class="tt" style="--tc:${TYPES.video.color}"><b>${fmtMin(mins)}</b><span>영어영상</span></div>` : ''}
+      ${M !== 'minutes' ? `<div><b>${fmtMin(mins)}</b><span>기록한 시간</span></div>` : ''}
       <div><b>${uniqDone}</b><span>서로 다른 책</span></div>
       <div><b>${doneBooks.length - uniqDone}</b><span>${s.type === 'listen' ? '다시 들은' : '다시 읽은'} 횟수</span></div>
-      ${s.period !== 'day' ? `<div><b>${M === 'minutes' ? fmtMin(avg) : avg.toFixed(1)}</b><span>하루 평균${M === 'minutes' ? ' 영상' : ' ' + U}</span></div>` : ''}
+      ${s.period !== 'day' ? `<div><b>${M === 'minutes' ? fmtMin(avg) : avg.toFixed(1)}</b><span>하루 평균${M === 'minutes' ? ' 시간' : ' ' + U}</span></div>` : ''}
     </div>`;
 
   let chart = '', lineData = null;
@@ -941,11 +974,12 @@ function renderStats() {
       <span class="badges"><span class="badge vd">${o.n}회</span><span class="badge">${esc(fmtMin(o.min))}</span></span></div></li>`;
     const b = state.books.get(id);
     return `<li><button class="row" data-act="book" data-id="${esc(id)}">${cover(b)}<span class="meta"><b>${esc(b?.title || '(삭제된 책)')}</b><small><span class="tag ${tagCls(ty)}">${TYPES[ty].label}</span>${esc(bookSub(b))}${starsMini(ratingOf(b, s.who !== 'all' ? s.who : state.current))}</small></span>
-      <span class="badges">${o.done ? `<span class="badge${o.done > 1 ? (ty === 'listen' ? ' ls' : ' re') : ''}">완료 ${o.done}</span>` : ''}${o.pages ? `<span class="badge">${o.pages}쪽</span>` : ''}</span></button></li>`;
+      <span class="badges">${o.done ? `<span class="badge${o.done > 1 ? (ty === 'listen' ? ' ls' : ' re') : ''}">완료 ${o.done}</span>` : ''}${o.pages ? `<span class="badge">${o.pages}쪽</span>` : ''}${o.min ? `<span class="badge">${esc(fmtMin(o.min))}</span>` : ''}</span></button></li>`;
   }).join('')}</ul>` : '<p class="empty">이 기간에는 기록이 없어요.</p>';
 
   const levels = levelHtml(rs, s);
-  const verb = M === 'books' ? (s.type === 'listen' ? '권 집중듣기 완료' : '권 완료했어요') : M === 'pages' ? (s.type === 'listen' ? '쪽 들었어요' : '쪽 읽었어요') : M === 'minutes' ? '영어영상을 봤어요' : '번 기록했어요';
+  const verb = M === 'books' ? (s.type === 'listen' ? '권 집중듣기 완료' : '권 완료했어요') : M === 'pages' ? (s.type === 'listen' ? '쪽 들었어요' : '쪽 읽었어요') : M === 'minutes' ? { all: '읽고 듣고 봤어요', ko: '읽었어요', en: '읽었어요', listen: '집중듣기를 했어요', video: '영어영상을 봤어요' }[s.type] : '번 기록했어요';
+  const noMin = M === 'minutes' ? rs.filter(r => !minutesOf(r)).length : 0;
   const bigNum = M === 'minutes' ? fmtMinShort(total) : total.toLocaleString();
   el.innerHTML = `
     <div class="seg periods">${Object.entries(P).map(([k, v]) => `<button data-act="period" data-v="${k}" class="${s.period === k ? 'on' : ''}">${v}</button>`).join('')}</div>
@@ -955,6 +989,7 @@ function renderStats() {
     ${inPeriod ? '' : `<button class="today-link" data-act="toToday">오늘로 돌아가기</button>`}
     <div class="bigrow"><div class="big${M === 'minutes' ? ' tm' : ''}" style="--tc:${s.type === 'all' ? 'var(--ink)' : TYPES[s.type].color}"><strong>${bigNum}</strong><span>${verb}</span></div>
       <div class="seg mseg">${Object.entries(METRIC).map(([k, v]) => `<button data-act="metric" data-v="${k}" class="${M === k ? 'on' : ''}">${v.short}</button>`).join('')}</div></div>
+    ${noMin ? `<p class="note">시간을 적지 않은 기록 ${noMin}건은 시간에 들어가지 않아요.</p>` : ''}
     ${tiles}${chart}${byProfile}${levels}${books}`;
   setupLine(lineData);
 }
@@ -1157,9 +1192,9 @@ function challengeForm(c) {
     <label>목표</label>
     <div class="goal"><input type="number" id="chTarget" inputmode="numeric" min="1" value="${esc(c.target)}" required>
       ${radios('chMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], c.metric)}</div>
-    <p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수, 분은 영어영상 시청 시간을 더해요.</p>
+    <p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수, 분은 기록에 적은 시간(읽기·듣기·영상)을 더해요.</p>
     <label>무엇을</label>
-    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어 읽기'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}
+    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어책'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}
     <label>달성하면 받을 보상 (선택)<input id="chReward" maxlength="60" value="${esc(c.reward || '')}" placeholder="예: 놀이공원 가기, 용돈 5,000원" autocomplete="off"></label>
     <p class="note" id="chRewardNote"></p>
     <label>누가 참여하나요</label>
@@ -1455,9 +1490,9 @@ function rewardForm(rw, pid) {
     <label>목표 독서량</label>
     <div class="goal"><input type="number" id="rwTarget" inputmode="numeric" min="1" value="${esc(rw.target)}" required aria-label="목표 독서량">
       ${radios('rwMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], rw.metric)}</div>
-    <p class="note">권은 '완료'로 기록한 책(다시 읽은 책도 1권), 쪽은 읽은(들은) 쪽수, 분은 영어영상 시청 시간이에요.</p>
+    <p class="note">권은 '완료'로 기록한 책(다시 읽은 책도 1권), 쪽은 읽은(들은) 쪽수, 분은 기록에 적은 시간(읽기·듣기·영상)이에요.</p>
     <label>무엇을</label>
-    ${radios('rwType', [['all', '전체'], ['ko', '한글책'], ['en', '영어 읽기'], ['listen', '집중듣기'], ['video', '영어영상']], rw.type)}
+    ${radios('rwType', [['all', '전체'], ['ko', '한글책'], ['en', '영어책'], ['listen', '집중듣기'], ['video', '영어영상']], rw.type)}
     <label>몇 번 받나요</label>
     ${radios('rwRepeat', [['once', '한 번만'], ['every', '채울 때마다']], rw.repeat)}
     <label>언제부터 셀까요<input type="date" id="rwStart" value="${esc(rw.start)}" required></label>
@@ -1498,7 +1533,7 @@ function renderSettings() {
       ${installEvt ? '<button class="primary full" data-act="install">앱으로 설치하기</button>'
       : '<p class="note">크롬 오른쪽 위 ⋮ 메뉴 → <b>홈 화면에 추가</b>(또는 앱 설치)를 누르면 앱처럼 쓸 수 있어요.</p>'}
     </div>
-    <p class="note" style="text-align:center">책발자국 v4.4</p>`;
+    <p class="note" style="text-align:center">책발자국 v${APP_VER}</p>`;
 }
 
 function syncHtml() {
@@ -1541,7 +1576,9 @@ function recFieldsHtml(pfx, { who, kind, status, lang, showDate = true }) {
     ${radios(pfx + 'Status', [['reading', kind === 'listen' ? '듣는 중' : '읽는 중'], ['done', '완료']], status)}
     <label>쪽 <span class="phint" id="${pfx}Hint"></span></label>
     <div class="prange"><input id="${pfx}From" type="number" inputmode="numeric" min="1" placeholder="부터">
-      <span>~</span><input id="${pfx}To" type="number" inputmode="numeric" min="1" placeholder="까지"><span>쪽</span><b id="${pfx}Sum"></b></div>`;
+      <span>~</span><input id="${pfx}To" type="number" inputmode="numeric" min="1" placeholder="까지"><span>쪽</span><b id="${pfx}Sum"></b></div>
+    <label>걸린 시간 (선택)</label>
+    ${durHtml(pfx)}`;
 }
 // 누가·종류·상태가 바뀌면 쪽 칸을 다시 채움 (직접 고친 값은 그대로 두고 저장)
 function prefillRec(pfx, bookId) {
@@ -1581,10 +1618,13 @@ function saveRecord(pfx, bookId) {
   if (to && !from) from = pr ? pr.lastPage + 1 : 1;
   if (from && !to) { toast('끝 쪽도 적어 주세요'); $('#' + pfx + 'To').focus(); return null; }
   if (from && to && to < from) { toast('끝 쪽이 시작 쪽보다 작아요'); return null; }
+  const minutes = durTotal(pfx);
+  if (minutes > 24 * 60) { toast('하루 24시간을 넘을 수 없어요'); $('#' + pfx + 'H').focus(); return null; }
   const rec = { id: uid(), bookId, profileId: who, date, kind, status, createdAt: Date.now() };
   if (from && to) { rec.fromPage = from; rec.toPage = to; rec.pages = to - from + 1; }
   else if (!pr) rec.whole = true; // 처음부터 끝까지 한 번에
   else rec.pages = 0;
+  if (minutes) rec.minutes = minutes;
   const dup = [...state.reads.values()].some(r => r.bookId === bookId && r.profileId === who && r.date === date && kindOf(r) === kind && (r.status || 'done') === status && (r.fromPage || 0) === (rec.fromPage || 0) && (r.toPage || 0) === (rec.toPage || 0));
   if (dup && !confirm('같은 날짜에 똑같은 기록이 있어요. 한 번 더 추가할까요?')) return null;
   if (bookLang(b) === 'en') LS.set('bf-kind', kind);
@@ -1594,10 +1634,10 @@ function saveRecord(pfx, bookId) {
   return rec;
 }
 function recToast(rec) {
-  const p = state.profiles.get(rec.profileId); const v = rec.kind === 'listen' ? '집중듣기' : '읽기';
-  if (rec.status === 'reading') return `${p?.name}님 ${v} ${rec.toPage}쪽까지 기록했어요`;
+  const p = state.profiles.get(rec.profileId); const v = rec.kind === 'listen' ? '집중듣기' : '읽기', min = rec.minutes ? ` · ${fmtMin(rec.minutes)}` : '';
+  if (rec.status === 'reading') return `${p?.name}님 ${v} ${rec.toPage}쪽까지 기록했어요${min}`;
   const n = [...state.reads.values()].filter(r => r.bookId === rec.bookId && r.profileId === rec.profileId && kindOf(r) === rec.kind && isDone(r)).length;
-  return `${p?.name}님 ${v} 완료! (${n}번째)`;
+  return `${p?.name}님 ${v} 완료! (${n}번째)${min}`;
 }
 
 /* book detail */
@@ -1605,7 +1645,7 @@ function openBook(id, opts = {}) {
   let first = true;
   const draw = () => {
     const b = state.books.get(id); if (!b) { closeSheet(); return; }
-    const keep = first ? {} : { date: $('#adDate')?.value, who: $('#adWho')?.value, kind: radioVal('adKind'), status: radioVal('adStatus'), from: $('#adFrom')?.value, to: $('#adTo')?.value };
+    const keep = first ? {} : { date: $('#adDate')?.value, who: $('#adWho')?.value, kind: radioVal('adKind'), status: radioVal('adStatus'), from: $('#adFrom')?.value, to: $('#adTo')?.value, min: durTotal('ad') };
     const who = state.profiles.has(keep.who) ? keep.who : state.current;
     const lang = bookLang(b);
     const kind = lang === 'en' ? (keep.kind || opts.kind || LS.get('bf-kind', 'read')) : 'read';
@@ -1658,6 +1698,7 @@ function openBook(id, opts = {}) {
         <button class="ghost" data-act="closeSheet">닫기</button>
       </div>`, draw);
     if (keep.date) $('#adDate').value = keep.date;
+    if (keep.min) setDur('ad', keep.min);
     if (first || keep.from == null) prefillRec('ad', id);
     else { $('#adFrom').value = keep.from; $('#adTo').value = keep.to; prefillHintOnly('ad', id); sumRec('ad'); }
     first = false;
@@ -2235,7 +2276,7 @@ document.addEventListener('click', async e => {
     // 영어영상
     case 'videoAdd': openVideo(null); break;
     case 'video': openVideo(id); break;
-    case 'durAdd': { const n = +btn.dataset.m; setDur(n ? durTotal() + n : 0); break; }
+    case 'durAdd': { const n = +btn.dataset.m, pfx = btn.dataset.p; setDur(pfx, n ? durTotal(pfx) + n : 0); break; }
     // 별점
     case 'star': {
       const box = btn.closest('.stars'); const inp = $('#' + box.dataset.for); let n = +btn.dataset.n;
@@ -2401,7 +2442,7 @@ document.addEventListener('click', async e => {
     case 'period': state.stats.period = btn.dataset.v; render(); break;
     case 'who': state.stats.who = btn.dataset.v; render(); break;
     case 'stype': state.stats.type = btn.dataset.v; render(); break;
-    case 'metric': state.stats.metric = btn.dataset.v; render(); break;
+    case 'metric': state.stats.metric = btn.dataset.v; state.stats.back = null; render(); break;
     case 'chartType': state.stats.chart = btn.dataset.v; LS.set('bf-chart', btn.dataset.v); render(); break;
     case 'shift': state.stats.anchor = shiftAnchor(state.stats.period, state.stats.anchor, +btn.dataset.d); render(); break;
     case 'toToday': state.stats.anchor = today(); render(); break;
@@ -2493,6 +2534,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'import': $('#importFile').click(); break;
+    case 'reload': location.reload(); break;
     case 'install': installEvt?.prompt(); installEvt = null; break;
   }
 });
@@ -2563,10 +2605,10 @@ function onSubmit(f) {
     const tot = num($('#adTotal')?.value);
     if (tot && !b.pages) store.put('books', { ...b, pages: tot });
     const rec = saveRecord('ad', f.dataset.id);
-    if (rec) { toast(recToast(rec)); render(); prefillRec('ad', f.dataset.id); }
+    if (rec) { setDur('ad', 0); toast(recToast(rec)); render(); prefillRec('ad', f.dataset.id); }
   }
   if (f.id === 'videoForm') {
-    const minutes = durTotal();
+    const minutes = durTotal('vf');
     if (!minutes) { toast('시청 시간을 적어 주세요'); $('#vfM').focus(); return; }
     if (minutes > 24 * 60) { toast('하루 24시간을 넘을 수 없어요'); return; }
     const old = state.reads.get(f.dataset.id);
@@ -2639,7 +2681,7 @@ document.addEventListener('input', e => {
   if (['nbTitle', 'nbAuthors', 'nbPub', 'nbIsbn'].includes(t.id)) { clearTimeout(sameT); sameT = setTimeout(updateSameBox, 250); }
   if (/^(ad|nb)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
   if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
-  if (t.id === 'vfH' || t.id === 'vfM') durTotal();
+  if (/^(vf|ad|nb)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
   if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : null); }
 });
@@ -2657,13 +2699,11 @@ document.addEventListener('change', async e => {
   if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
   if (t.id === 'nbRec') $('#recFields').hidden = !t.checked;
   if (t.name === 'chUnit') syncChForm();
-  // 챌린지·보상: '분'은 영어영상만, '권·쪽'은 책만 세므로 서로 맞춰 줌
+  // 챌린지·보상: 영어영상에는 '권·쪽'이 없으므로 서로 맞춰 줌
   const goal = /^(ch|rw)(Type|Metric)$/.exec(t.name || '');
   if (goal) {
     const [, pfx, part] = goal, type = radioVal(pfx + 'Type'), min = radioVal(pfx + 'Metric') === 'minutes';
     if (part === 'Type' && type === 'video' && !min) setRadio(pfx + 'Metric', 'minutes');
-    if (part === 'Type' && type !== 'video' && min) setRadio(pfx + 'Metric', 'books');
-    if (part === 'Metric' && min && type !== 'video') setRadio(pfx + 'Type', 'video');
     if (part === 'Metric' && !min && type === 'video') setRadio(pfx + 'Type', 'all');
   }
   if (t.id === 'imLang' || t.closest?.('.imlist')) updateImport();
@@ -2703,6 +2743,10 @@ render();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => { });
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'goLoan') { closeSheet(); goLoan(e.data.pid); } });
+  navigator.serviceWorker.addEventListener('controllerchange', onNewWorker);
+  // 앱을 켜 둔 채 쓰거나 다른 앱에 갔다 돌아왔을 때도 새 버전을 확인
+  document.addEventListener('visibilitychange', checkUpdate);
+  setInterval(checkUpdate, 5 * 60e3);
   if (dueOn()) setupBg();
   // 앱을 켜 둔 채 날짜가 바뀌었을 때도 다시 확인
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncDue(); });

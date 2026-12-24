@@ -58,12 +58,20 @@
 <div id="scanner" class="scanner" hidden>
   <video id="video" playsinline muted></video>
   <div class="frame"><i></i></div>
-  <p class="hint" id="scanHint">책 뒷면 바코드를 네모 안에 맞춰 주세요</p>
-  <div class="scanbar">
-    <button data-act="closeScan">닫기</button>
-    <button data-act="torch" id="torchBtn" hidden>플래시</button>
-    <button data-act="typeIsbn">번호 직접 입력</button>
+  <span id="focusRing" class="focus-ring" hidden></span>
+  <p class="hint" id="scanHint">바코드를 가운데 띠 안에 맞춰 주세요</p>
+  <div class="scanctl">
+    <div id="zoomBox" class="zoom" hidden><span>확대</span><input type="range" id="zoomRange" min="1" max="3" step="0.1" value="2" aria-label="확대"><b id="zoomVal"></b></div>
+    <p class="scantip">화면을 누르면 그 자리에 초점을 맞춰요</p>
+    <div class="scanbar">
+      <button data-act="photo" class="main">사진으로 찍기</button>
+      <button data-act="torch" id="torchBtn" hidden>플래시</button>
+      <button data-act="switchCam" id="camBtn" hidden>카메라 바꾸기</button>
+      <button data-act="typeIsbn">번호 입력</button>
+      <button data-act="closeScan">닫기</button>
+    </div>
   </div>
+  <input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
 </div>
 
 <div id="toast" class="toast" role="status"></div>
