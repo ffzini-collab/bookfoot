@@ -110,8 +110,9 @@ input:focus,select:focus{border-color:var(--red);outline:none}
 .who{display:flex;align-items:center;gap:8px;margin-top:12px;font-weight:700}
 .dot{width:12px;height:12px;border-radius:50%;flex:none;display:inline-block}
 .dates{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
-.dates li{display:flex;align-items:center;gap:2px;background:var(--card);border-radius:999px;padding:2px 2px 2px 12px;font-size:14px}
+.dates li{display:flex;align-items:center;gap:2px;background:var(--card);border-radius:999px;padding:2px 2px 2px 8px;font-size:14px}
 .dates button{border:0;background:none;width:34px;height:34px;border-radius:50%;color:var(--mute);font-size:18px}
+.dates button.ed{width:auto;height:auto;min-height:36px;border-radius:999px;color:inherit;font-size:14px;padding:0 4px;text-align:left}
 .nbtop{display:flex;gap:14px;align-items:center}
 .plist{list-style:none;margin:0;padding:0}
 .plist li{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
@@ -432,6 +433,7 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .zoom input{flex:1;margin:0;min-height:36px;padding:0;accent-color:var(--sun);border:0;background:none}
 .zoom b{min-width:3.4em;text-align:right}
 .scantip{color:rgba(255,255,255,.8);font-size:13px;text-align:center;margin:0 0 8px}
+.hint .retry{margin-top:12px;min-height:48px;padding:0 20px;border:0;border-radius:14px;background:#fff;color:#111;font-weight:700;font-size:16px}
 .hint small{display:block;font-weight:500;font-size:14px;margin-top:6px;line-height:1.45}
 .scanner video{cursor:crosshair}
 .hs b em{font-style:normal;font-size:14px;font-weight:700;margin:0 1px}

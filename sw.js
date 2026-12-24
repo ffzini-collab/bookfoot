@@ -1,7 +1,7 @@
 // 오프라인에서도 앱이 열리도록 화면 파일을 저장해 둬요.
 // 인터넷이 되면 항상 최신 파일을 먼저 받아요.
 // 앱을 고칠 때마다 이 번호를 올리고, app.js의 BUILD도 똑같이 맞춰요.
-const V = 'bookfoot-v10';
+const V = 'bookfoot-v11';
 const KEEP = 'bookfoot-due'; // 반납 알림용 목록 (버전이 바뀌어도 지우지 않음)
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
