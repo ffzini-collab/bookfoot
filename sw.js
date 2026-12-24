@@ -1,12 +1,13 @@
 // 오프라인에서도 앱이 열리도록 화면 파일을 저장해 둬요.
 // 인터넷이 되면 항상 최신 파일을 먼저 받아요.
-const V = 'bookfoot-v8';
+// 앱을 고칠 때마다 이 번호를 올리고, app.js의 BUILD도 똑같이 맞춰요.
+const V = 'bookfoot-v9';
 const KEEP = 'bookfoot-due'; // 반납 알림용 목록 (버전이 바뀌어도 지우지 않음)
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'no-cache' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
@@ -17,7 +18,8 @@ self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then(r => {
+    // no-cache: 브라우저가 10분쯤 갖고 있는 예전 파일을 그냥 쓰지 않고, 바뀌었는지 서버에 꼭 물어봐요.
+    fetch(e.request, { cache: 'no-cache' }).then(r => {
       if (r.ok) { const cp = r.clone(); caches.open(V).then(c => c.put(e.request, cp)); }
       return r;
     }).catch(() => caches.match(e.request).then(r => r || caches.match('index.html')))
@@ -49,6 +51,8 @@ async function checkDue(next) {
   }
   if (next || hit.length) await save(d);
 }
+// 화면이 "지금 새 버전이 몇 번이에요?" 하고 물으면 답해요.
+self.addEventListener('message', e => { if (e.data?.type === 'ver') e.ports[0]?.postMessage(V); });
 self.addEventListener('message', e => { if (e.data?.type === 'due') e.waitUntil(queue(() => checkDue(e.data))); });
 self.addEventListener('periodicsync', e => { if (e.tag === 'due') e.waitUntil(queue(() => checkDue())); });
 self.addEventListener('notificationclick', e => {

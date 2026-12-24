@@ -102,6 +102,31 @@ function loadScript(src) {
   return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
 }
 
+/* ---------- 새 버전 확인 ---------- */
+const APP_VER = '4.5';
+const BUILD = 'bookfoot-v9'; // sw.js의 V와 똑같이 맞춰요
+const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
+let checkedAt = Date.now();
+async function checkUpdate() {
+  if (document.hidden || Date.now() - checkedAt < CHECK_GAP) return;
+  checkedAt = Date.now();
+  try { await (await navigator.serviceWorker.getRegistration())?.update(); } catch { } // 오프라인이면 다음에 다시
+}
+// 새 버전이 준비되면 화면을 멋대로 바꾸지 않고 알림 띠만 보여 줘요. (입력하던 내용이 사라지지 않게)
+function onNewWorker() {
+  const sw = navigator.serviceWorker.controller; if (!sw) return;
+  const ch = new MessageChannel();
+  ch.port1.onmessage = e => { if (e.data !== BUILD) showUpdateBar(); };
+  sw.postMessage({ type: 'ver' }, [ch.port2]);
+}
+function showUpdateBar() {
+  if ($('#updateBar')) return;
+  const b = document.createElement('div');
+  b.id = 'updateBar'; b.className = 'updbar'; b.setAttribute('role', 'status');
+  b.innerHTML = '<span>새 버전이 나왔어요</span><button data-act="reload">새로고침</button>';
+  document.body.append(b);
+}
+
 /* ---------- state ---------- */
 const COLS = ['profiles', 'books', 'reads', 'wishes', 'challenges'];
 const state = {
@@ -1498,7 +1523,7 @@ function renderSettings() {
       ${installEvt ? '<button class="primary full" data-act="install">앱으로 설치하기</button>'
       : '<p class="note">크롬 오른쪽 위 ⋮ 메뉴 → <b>홈 화면에 추가</b>(또는 앱 설치)를 누르면 앱처럼 쓸 수 있어요.</p>'}
     </div>
-    <p class="note" style="text-align:center">책발자국 v4.4</p>`;
+    <p class="note" style="text-align:center">책발자국 v${APP_VER}</p>`;
 }
 
 function syncHtml() {
@@ -2493,6 +2518,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'import': $('#importFile').click(); break;
+    case 'reload': location.reload(); break;
     case 'install': installEvt?.prompt(); installEvt = null; break;
   }
 });
@@ -2703,6 +2729,10 @@ render();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => { });
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'goLoan') { closeSheet(); goLoan(e.data.pid); } });
+  navigator.serviceWorker.addEventListener('controllerchange', onNewWorker);
+  // 앱을 켜 둔 채 쓰거나 다른 앱에 갔다 돌아왔을 때도 새 버전을 확인
+  document.addEventListener('visibilitychange', checkUpdate);
+  setInterval(checkUpdate, 5 * 60e3);
   if (dueOn()) setupBg();
   // 앱을 켜 둔 채 날짜가 바뀌었을 때도 다시 확인
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncDue(); });
