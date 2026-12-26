@@ -103,8 +103,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.7';
-const BUILD = 'bookfoot-v11'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.8';
+const BUILD = 'bookfoot-v12'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
