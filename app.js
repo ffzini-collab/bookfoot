@@ -6,6 +6,7 @@
 //                (프로필 안에 넣어서 Firestore 규칙을 바꾸지 않아도 가족끼리 동기화돼요)
 //   books      : 책 { id, isbn, title, authors, publisher, pages(전체 쪽수), cover, lang:'ko'|'en', owned }
 //                같은 제목이라도 저자·출판사가 다르면 다른 책
+//                isbns[](다른 판의 ISBN), mergedIds[](이 책으로 합쳐져 없어진 책들의 id)
 //   reads      : 기록 { id, bookId, profileId, date, kind:'read'|'listen', status:'reading'|'done',
 //                       fromPage, toPage, pages, whole }  (whole = 처음부터 끝까지 한 번에 완료)
 //   wishes     : 도서관 빌릴 책 { id, profileId, title, authors, publisher, isbn, lang, note, status:'want'|'borrowed'|'done',
@@ -98,7 +99,7 @@ const normSeries = v => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 60)
 const seriesNames = () => [...new Set([...state.books.values()].map(b => b.series).filter(Boolean))].sort(bySteps);
 const byTitle = (a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }) || (a.authors || '').localeCompare(b.authors || '', 'ko');
 const stepNames = () => [...new Set([...state.books.values()].map(b => b.step).filter(Boolean))].sort(bySteps);
-const yes = v => /^(y|yes|o|○|◯|●|v|✓|✔|있음|있어요|보유|유|true|1|cd|mp3)$/i.test(String(v ?? '').trim());
+const yes = v => /^(y|yes|o|○|◯|●|〇|ㅇ|ｏ|⭕️?|v|✓|✔|있음|있어요|보유|유|true|1|cd|mp3)$/i.test(String(v ?? '').trim());
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -115,8 +116,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.13';
-const BUILD = 'bookfoot-v17'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.14';
+const BUILD = 'bookfoot-v18'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -164,13 +165,73 @@ const readsOf = pid => [...state.reads.values()].filter(r => r.profileId === pid
 const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0);
 
 /* ---------- 책 찾기 (같은 제목 구분) ---------- */
-const findByIsbn = isbn => isbn ? (state.books.get(isbn) || [...state.books.values()].find(b => b.isbn === isbn)) : null;
+const isbnsOf = b => [b.isbn, ...(b.isbns || [])].filter(Boolean);
+const findByIsbn = isbn => isbn ? (state.books.get(isbn) || [...state.books.values()].find(b => isbnsOf(b).includes(isbn))) : null;
+// 책에 ISBN을 더함. 이미 다른 ISBN이 있으면(다른 판) isbns에 넣어 어느 바코드를 찍어도 이 책이 열리게 함
+const withIsbn = (b, isbn) => !isbn || isbnsOf(b).includes(isbn) ? {} : b.isbn ? { isbns: [...(b.isbns || []), isbn] } : { isbn };
 const titleMatches = (title, lang) => { const n = norm(title); return n ? [...state.books.values()].filter(b => norm(b.title) === n && (!lang || bookLang(b) === lang)) : []; };
 // 저자·출판사가 비어 있으면 같은 책일 수 있다고 봄. 둘 다 적혀 있는데 다르면 다른 책.
 const looseSame = (b, a, p) => (!a || !b.authors || norm(b.authors) === norm(a)) && (!p || !b.publisher || norm(b.publisher) === norm(p));
 const exactSame = (b, a, p) => norm(b.authors) === norm(a) && norm(b.publisher) === norm(p);
 function findLoose({ isbn, title, authors, publisher, lang }, onlyNoIsbn = false) {
   return (isbn && findByIsbn(isbn)) || titleMatches(title, lang).find(b => looseSame(b, authors, publisher) && (!onlyNoIsbn || !b.isbn)) || null;
+}
+
+/* ---------- 제목이 비슷한 책 ---------- */
+const bitsMemo = new Map();
+function titleBits(t) {
+  t = String(t || ''); let o = bitsMemo.get(t); if (o) return o;
+  const bare = t.toLowerCase().replace(/[(\[（［【〈<][^)\]）］】〉>]*[)\]）］】〉>]/g, ' '); // 괄호 안(양장본 등)은 뺌
+  const cut = bare.search(/\s*:|\s[-–—=/]\s/), n = norm(bare) || norm(t), head = cut > 0 ? norm(bare.slice(0, cut)) : n;
+  const grams = new Set(); for (let i = 0; i < n.length - 1; i++) grams.add(n.slice(i, i + 2));
+  o = { full: norm(t), bare: n, head, grams, words: ` ${bare.replace(/[\p{P}\p{S}\s]+/gu, ' ').trim()} `, nums: (t.match(/\d+/g) || []).map(Number) };
+  if (bitsMemo.size > 8000) bitsMemo.clear();
+  bitsMemo.set(t, o); return o;
+}
+// 0~1. 0.7 이상이면 같은 책일 가능성이 높다고 봄
+function titleScore(x, y) {
+  const a = titleBits(x), b = titleBits(y);
+  if (!a.full || !b.full) return 0;
+  if (a.full === b.full) return 1;
+  if (!a.nums.every(n => b.nums.includes(n)) && !b.nums.every(n => a.nums.includes(n))) return 0; // 1권과 2권은 다른 책
+  if (a.bare === b.bare) return .95;
+  if (a.head === b.head && (a.head === a.bare || b.head === b.bare)) return .9; // 한쪽에만 부제가 있음
+  const [s, l] = a.bare.length < b.bare.length ? [a, b] : [b, a], ko = /[가-힣]/.test(s.bare);
+  if (l.words.includes(s.words) || (ko && s.bare.length >= 3 && l.bare.includes(s.bare)))
+    return s.bare.length >= (ko ? 4 : 8) || s.bare.length / l.bare.length >= .5 ? .8 : .5;
+  let hit = 0; for (const g of s.grams) if (l.grams.has(g)) hit++;
+  const dice = 2 * hit / (s.grams.size + l.grams.size || 1);
+  return dice >= .6 ? Math.min(.85, dice) * .8 : 0;
+}
+const authorWords = a => String(a || '').toLowerCase().split(/[\s,;·/]+/).map(norm).filter(w => w.length > 1);
+// [{ b, score }] 비슷한 순서. 제목이 똑같은 책도 들어 있음
+function similarBooks({ title, authors, lang }, ok = () => true, limit = 5) {
+  if (norm(title).length < 2) return [];
+  const out = [], aw = authorWords(authors);
+  for (const b of state.books.values()) {
+    if (!ok(b)) continue;
+    let score = titleScore(title, b.title);
+    if (b.series && norm(b.series + b.title) === norm(title)) score = Math.max(score, .95);
+    if (!score || (score < 1 && lang && bookLang(b) !== lang)) continue;
+    const bw = authorWords(b.authors);
+    if (aw.length && bw.length) score += aw.some(w => bw.includes(w)) ? .05 : score < 1 ? -.05 : 0;
+    out.push({ b, score });
+  }
+  return out.sort((x, y) => y.score - x.score || !!y.b.owned - !!x.b.owned || byTitle(x.b, y.b)).slice(0, limit);
+}
+const LIKELY = .7;
+// 책장에서 직접 찾기. 띄어쓰기와 문장부호는 무시하고, 적은 낱말이 모두 들어 있는 책
+function searchBooks(q, skip) {
+  const ws = q.split(/\s+/).map(norm).filter(Boolean); if (!ws.length) return [];
+  return [...state.books.values()].filter(b => { if (b.id === skip) return false; const t = [b.title, b.series, b.authors, b.publisher, b.step, ...isbnsOf(b)].map(norm).join('|'); return ws.every(w => t.includes(w)) || t.includes(norm(q)); })
+    .sort((a, b) => !!b.owned - !!a.owned || byTitle(a, b));
+}
+const bookLine = b => esc([b.series, bookSub(b) || '저자·출판사 미입력', b.step, b.pages ? b.pages + '쪽' : ''].filter(Boolean).join(' · ')) + (b.owned ? '<em>우리집 책장</em>' : '');
+const pickList = (list, act) => `<ul class="picks">${list.map(b => `<li><button type="button" data-act="${act}" data-id="${esc(b.id)}">${cover(b)}<span><b>${esc(b.title)}</b><small>${bookLine(b)}</small></span></button></li>`).join('')}</ul>`;
+function searchHtml(q, act, skip) {
+  const list = searchBooks(q, skip);
+  return !norm(q) ? '' : !list.length ? '<p class="note">찾는 책이 없어요. 제목의 일부만 적어 보세요.</p>'
+    : pickList(list.slice(0, 30), act) + (list.length > 30 ? `<p class="note">${list.length - 30}권이 더 있어요. 제목을 더 적어 주세요.</p>` : '');
 }
 
 /* ---------- 진행 상황 (읽는 중 / 듣는 중) ---------- */
@@ -216,8 +277,25 @@ const store = {
       this.fs.deleteDoc(this.fs.doc(this.db, 'families', this.family, col, id))
         .catch(e => toast('삭제 실패: ' + (e.code || e.message)));
     } else this.saveLocal();
+  },
+  // 여러 개를 한꺼번에 저장. 인터넷이 끊겨도 일부만 저장되는 일이 없게 함. ops: [['put', 모음, 객체] | ['del', 모음, id]] (지우기는 맨 뒤에)
+  batch(ops) {
+    const at = Date.now();
+    for (const [op, col, x] of ops) if (op === 'del') state[col].delete(x); else { x.updatedAt = at; state[col].set(x.id, x); }
+    if (!this.db) { this.saveLocal(); return; }
+    const ref = (col, id) => this.fs.doc(this.db, 'families', this.family, col, id);
+    for (let i = 0; i < ops.length; i += 400) { // Firestore는 한 번에 500개까지
+      const wb = this.fs.writeBatch(this.db);
+      for (const [op, col, x] of ops.slice(i, i + 400)) op === 'del' ? wb.delete(ref(col, x)) : wb.set(ref(col, x.id), JSON.parse(JSON.stringify(x)));
+      wb.commit().catch(e => toast('저장 실패: ' + (e.code || e.message)));
+    }
   }
 };
+// 다른 폰이 합치기 전의 책에 남긴 기록이 뒤늦게 올라와도, 합친 책의 기록으로 보이게 함
+function relink() {
+  const to = new Map(); for (const b of state.books.values()) for (const id of b.mergedIds || []) if (!state.books.has(id)) to.set(id, b.id);
+  if (to.size) for (const r of state.reads.values()) if (to.has(r.bookId)) r.bookId = to.get(r.bookId);
+}
 
 async function connectCloud(family, { upload = false } = {}) {
   state.mode = 'cloud'; state.loaded = false; setSync('connecting');
@@ -249,6 +327,7 @@ async function connectCloud(family, { upload = false } = {}) {
   for (const col of COLS) {
     fsM.onSnapshot(fsM.collection(db, 'families', family, col), { includeMetadataChanges: true }, snap => {
       state[col] = new Map(snap.docs.map(d => [d.id, d.data()]));
+      if (col === 'books' || col === 'reads') relink();
       got.add(col);
       if (got.size === COLS.length) state.loaded = true;
       ensureCurrent();
@@ -483,7 +562,7 @@ function renderHomeList() {
     if (!q) return true;
     if (isVideo(r)) return [r.title, r.note].some(v => String(v || '').toLowerCase().includes(q));
     const b = state.books.get(r.bookId) || {};
-    return [b.title, b.series, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q));
+    return [b.title, b.series, b.authors, b.publisher, ...isbnsOf(b)].some(v => String(v || '').toLowerCase().includes(q));
   };
   const sorted = readsOf(p.id).sort(byDate);
   const ord = {}, cnt = {};
@@ -676,7 +755,7 @@ function renderShelfList() {
     return;
   }
   const by = ['step', 'series'].includes(L.sort) && all.some(b => b[L.sort]) ? L.sort : ''; // 무엇으로 묶어 보여 줄지
-  const base = all.filter(b => (!q || [b.title, b.series, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q)))
+  const base = all.filter(b => (!q || [b.title, b.series, b.authors, b.publisher, ...isbnsOf(b)].some(v => String(v || '').toLowerCase().includes(q)))
     && (L.lang !== 'en' || L.audio === 'all' || (L.audio === 'yes' ? !!b.audio : !b.audio))
     && (L.step === 'all' || (b.step || '') === L.step));
   const n = { all: base.length, unread: 0, reading: 0, read: 0 }; for (const b of base) n[shelfState(c[b.id])]++;
@@ -1850,7 +1929,8 @@ function openBook(id, opts = {}) {
     const counts = lang === 'en'
       ? `<div class="count two-c"><div><strong>${nRead}</strong><span>읽기 완료</span></div><div class="ls"><strong>${nListen}</strong><span>집중듣기 완료</span></div><p>${esc(wp?.name || '')}님 기록</p></div>`
       : `<div class="count"><strong>${nRead}</strong><span>번 완료 — ${esc(wp?.name || '')}님</span></div>`;
-    const sameTitle = titleMatches(b.title).filter(x => x.id !== id);
+    const alike = similarBooks({ title: b.title, authors: b.authors, lang }, x => x.id !== id, 20).filter(x => x.score >= LIKELY), nSame = alike.filter(x => norm(x.b.title) === norm(b.title)).length;
+    const undo = LS.get('bf-merge', null), canUndo = undo?.keep === id && !state.books.has(undo.gone.id);
     const rateLine = `<div class="rateline"><span>${esc(wp?.name || '')}님 별점</span>${starInput('bkRate', ratingOf(b, who))}</div>`;
     openSheet(`
       ${opts.scanned ? '<p class="found">이미 등록된 책이에요</p>' : ''}
@@ -1858,7 +1938,8 @@ function openBook(id, opts = {}) {
         <h2>${esc(b.title)}</h2>${b.series ? `<p class="series">시리즈 · ${esc(b.series)}</p>` : ''}<p>${esc(b.authors || '저자 미입력')}</p>
         <small>${esc([b.publisher || '출판사 미입력', b.pages ? `${b.pages}쪽` : '', b.isbn ? 'ISBN ' + b.isbn : ''].filter(Boolean).join(' · '))}</small>
         <div class="tags">${langTag(lang)}${lvTags(b)}${b.owned ? '<span class="tag own">우리집 책장</span>' : ''}</div>
-        ${sameTitle.length ? `<small class="same">같은 제목의 다른 책 ${sameTitle.length}권이 있어요</small>` : ''}</div></div>
+        </div></div>
+      ${alike.length ? `<div class="alike"><span>${nSame ? `제목이 같은 다른 책이 ${nSame}권` : `제목이 비슷한 책이 ${alike.length}권`} 있어요. 같은 책이면 합칠 수 있어요.</span><button class="ghost" data-act="merge" data-id="${esc(id)}">확인하기</button></div>` : ''}
       ${progs.length ? `<div class="progs">${progs.map(({ p, k, x }) => {
       const pct = b.pages ? Math.min(100, Math.round(x.lastPage / b.pages * 100)) : 0;
       return `<div class="prog"><span class="dot" style="background:${esc(p.color)}"></span><b>${esc(p.name)}</b> ${k === 'listen' ? '듣는 중' : '읽는 중'} · ${x.lastPage}쪽까지${b.pages ? ` (${pct}%)` : ''}
@@ -1881,6 +1962,8 @@ function openBook(id, opts = {}) {
         <button class="ghost" data-act="toggleOwned" data-id="${esc(id)}">${b.owned ? '책장에서 빼기' : '우리집 책장에 넣기'}</button>
         ${lang === 'en' ? `<button class="ghost" data-act="toggleAudio" data-id="${esc(id)}">${b.audio ? '음원 없음으로 바꾸기' : '음원 있음으로 표시'}</button>` : ''}
         <button class="ghost" data-act="bookWish" data-id="${esc(id)}">빌릴 책에 추가</button>
+        <button class="ghost" data-act="merge" data-id="${esc(id)}">다른 책과 합치기</button>
+        ${canUndo ? `<button class="ghost" data-act="mergeUndo" data-id="${esc(id)}">합치기 되돌리기</button>` : ''}
       </div>
       <div class="btns" style="margin-top:8px">
         <button class="ghost" data-act="editBook" data-id="${esc(id)}">책 정보 수정</button>
@@ -1898,6 +1981,77 @@ function openBook(id, opts = {}) {
 function prefillHintOnly(pfx, bookId) {
   const f = $('#' + pfx + 'From').value, t = $('#' + pfx + 'To').value;
   prefillRec(pfx, bookId); $('#' + pfx + 'From').value = f; $('#' + pfx + 'To').value = t;
+}
+
+/* 두 번 등록된 책 합치기 */
+const readsOfBook = id => [...state.reads.values()].filter(r => r.bookId === id);
+function openMerge(id) {
+  const b = state.books.get(id); if (!b) return;
+  const list = similarBooks({ title: b.title, authors: b.authors, lang: bookLang(b) }, x => x.id !== id, 8).map(x => x.b);
+  openSheet(`<h2>어떤 책과 합칠까요?</h2>
+    <p class="note"><b>${esc(b.title)}</b>과(와) 같은 책을 골라 주세요. 다음 화면에서 확인한 뒤에 합쳐요.</p>
+    <div id="mergeForm" data-id="${esc(id)}">
+    ${list.length ? `<h3>제목이 비슷한 책</h3>${pickList(list, 'mergePick')}` : ''}
+    <h3>직접 찾기</h3>
+    <input type="search" id="mgQ" placeholder="제목, 시리즈, 저자" aria-label="합칠 책 찾기" autocomplete="off"><div id="mgHits"></div></div>
+    <div class="btns"><button class="ghost" data-act="book" data-id="${esc(id)}">취소</button></div>`);
+  $('#sheetBody').scrollTop = 0;
+}
+// 남길 책: 책장에 있고 단계·시리즈가 적힌 책을 먼저 (엑셀로 넣은 책)
+const keepRank = b => (b.needsInfo ? 0 : 8) + (b.owned ? 4 : 0) + (b.step ? 2 : 0) + (b.series ? 1 : 0);
+// 남길 책의 내용이 먼저고, 비어 있는 칸만 없어질 책의 내용으로 채움
+function mergedBook(a, b) {
+  const out = { ...b, ...a, ...pickAR(a, b), owned: !!(a.owned || b.owned), audio: !!(a.audio || b.audio), ratings: { ...(b.ratings || {}), ...(a.ratings || {}) },
+    createdAt: Math.min(a.createdAt || Infinity, b.createdAt || Infinity) };
+  if (!Number.isFinite(out.createdAt)) delete out.createdAt;
+  for (const k of ['authors', 'publisher', 'pages', 'cover', 'pubdate', 'step', 'series', 'lex']) if (a[k] == null || a[k] === '') out[k] = b[k] ?? a[k] ?? null;
+  const [isbn, ...rest] = [...new Set([...isbnsOf(a), ...isbnsOf(b)])];
+  out.isbn = isbn || ''; if (rest.length) out.isbns = rest; else delete out.isbns;
+  out.mergedIds = [...new Set([...(a.mergedIds || []), b.id, ...(b.mergedIds || [])])];
+  return out;
+}
+function openMergeAsk(id1, id2, keepId) {
+  const x = state.books.get(id1), y = state.books.get(id2); if (!x || !y || x === y) { toast('이미 지워졌거나 합쳐진 책이에요'); return; }
+  const keep = keepId ? state.books.get(keepId) : keepRank(y) > keepRank(x) ? y : x, gone = keep === x ? y : x, m = mergedBook(keep, gone);
+  const rk = readsOfBook(keep.id), rg = readsOfBook(gone.id), all = [...rk, ...rg];
+  const who = profilesSorted().map(p => [p.name, all.filter(r => r.profileId === p.id).length]).filter(w => w[1]);
+  const twice = rk.filter(r => rg.some(g => g.profileId === r.profileId && g.date === r.date && kindOf(g) === kindOf(r))).length;
+  const warn = [];
+  if (isbnsOf(keep).length && isbnsOf(gone).length) warn.push('두 책의 ISBN이 달라요. 다른 판이거나 다른 책일 수 있으니 확인해 주세요. 합치면 어느 바코드를 찍어도 이 책이 열려요.');
+  if (bookLang(keep) !== bookLang(gone)) warn.push(`한글책과 영어책으로 다르게 등록돼 있어요. 합치면 모두 ${LANG_LABEL[bookLang(keep)]}으로 세요.`);
+  if (keep.pages && gone.pages && keep.pages !== gone.pages) warn.push(`전체 쪽수는 ${keep.pages}쪽으로 남아요. (없어지는 책은 ${gone.pages}쪽) 쪽수 통계가 조금 달라질 수 있어요.`);
+  if (profilesSorted().some(p => ratingOf(keep, p.id) && ratingOf(gone, p.id) && ratingOf(keep, p.id) !== ratingOf(gone, p.id))) warn.push('별점이 서로 다르면 남기는 책의 별점을 써요.');
+  if (twice) warn.push(`같은 날 기록이 양쪽에 ${twice}건 있어요. 둘 다 남기니, 두 번 적은 기록이면 합친 뒤에 하나를 지워 주세요.`);
+  const row = (k, v) => v ? `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>` : '';
+  openSheet(`<h2>이 두 권을 합칠까요?</h2>
+    <form id="mergeAsk" data-a="${esc(id1)}" data-b="${esc(id2)}">
+    <div class="samebox"><b>어느 책의 제목을 남길까요?</b>
+      ${[x, y].map(b => `<label class="check"><input type="radio" name="mgKeep" value="${esc(b.id)}"${b === keep ? ' checked' : ''}><span>${esc(b.title)}<small>${bookLine(b)}</small><small>${b.isbn ? 'ISBN ' + esc(b.isbn) : 'ISBN 없음'} · 읽은 기록 ${readsOfBook(b.id).length}건</small></span></label>`).join('')}
+      <p class="note">엑셀 목록을 다시 불러올 거라면 엑셀에 적힌 제목을 남겨 주세요.</p></div>
+    <h3>합친 뒤</h3>
+    <dl class="mgsum">${row('제목', m.title)}${row('저자', m.authors)}${row('출판사', m.publisher)}${row('시리즈', m.series)}${row('우리집 단계', m.step)}${row('전체 쪽수', m.pages && m.pages + '쪽')}${row('ISBN', isbnsOf(m).join(', '))}
+      ${row('읽은 기록', `${all.length}건${who.length ? ` (${who.map(([n, c]) => `${n} ${c}건`).join(', ')})` : ''}`)}</dl>
+    <p class="note"><b>읽은 기록은 하나도 지워지지 않아요.</b> 두 책의 기록이 한 책으로 모여요.</p>
+    ${warn.length ? `<ul class="mgwarn">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+    <div class="btns"><button type="button" class="ghost" data-act="book" data-id="${esc(id1)}">취소</button><button class="primary">합치기</button></div></form>`);
+}
+function doMerge(keepId, goneId) {
+  const keep = state.books.get(keepId), gone = state.books.get(goneId);
+  if (!keep || !gone || keep === gone) { toast('이미 지워졌거나 합쳐진 책이에요'); closeSheet(); return; }
+  const after = mergedBook(keep, gone), moved = readsOfBook(goneId);
+  LS.set('bf-merge', { keep: keepId, before: keep, after, gone, reads: moved.map(r => r.id) }); // 이 폰에서 마지막으로 합친 것만 되돌릴 수 있음
+  store.batch([['put', 'books', after], ...moved.map(r => ['put', 'reads', { ...r, bookId: keepId }]), ['del', 'books', goneId]]);
+  openBook(keepId); $('#sheetBody').scrollTop = 0; render(); toast(`한 권으로 합쳤어요. 읽은 기록 ${readsOfBook(keepId).length}건이 모두 있어요`);
+}
+function undoMerge(id) {
+  const u = LS.get('bf-merge', null), now = state.books.get(id);
+  if (!now || u?.keep !== id || state.books.has(u.gone.id)) { toast('되돌릴 수 없어요'); return; }
+  const back = u.reads.map(x => state.reads.get(x)).filter(r => r?.bookId === id);
+  if (!confirm(`'${u.gone.title}'을(를) 다시 따로 둘까요? 그 책에 있던 기록 ${back.length}건도 돌아가요.`)) return;
+  const b = { ...now }, same = (p, q) => JSON.stringify(p) === JSON.stringify(q);
+  for (const k of Object.keys(u.after)) if (k !== 'updatedAt' && !same(u.before[k], u.after[k]) && same(now[k], u.after[k])) { if (u.before[k] === undefined) delete b[k]; else b[k] = u.before[k]; } // 합친 뒤에 고친 칸은 그대로
+  store.batch([['put', 'books', u.gone], ['put', 'books', b], ...back.map(r => ['put', 'reads', { ...r, bookId: u.gone.id }])]);
+  LS.del('bf-merge'); openBook(id); render(); toast('다시 두 권으로 나눴어요');
 }
 
 const AR_EST_MSG = 'AR은 렉사일로 계산한 추정값이에요. 정확한 AR을 알면 고쳐 주세요.';
@@ -1936,7 +2090,7 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
       <label>출판사<input id="nbPub" maxlength="100" value="${esc(b.publisher || '')}" autocomplete="off"></label>
     </div>
     <p class="note">같은 제목의 다른 책과 구분하려면 저자와 출판사를 꼭 적어 주세요.</p>
-    ${isNew ? '<div id="sameBox"></div>' : ''}
+    ${isNew ? `<div id="sameBox"></div><div id="findBox"><button type="button" class="ghost full" data-act="nbFind">우리집 책장에서 직접 찾아 고르기</button></div>` : ''}
     <div class="two">
       <label>전체 쪽수<input id="nbTotal" type="number" inputmode="numeric" min="1" value="${esc(b.pages || '')}" placeholder="선택"></label>
       <div><label>구분</label>${radios('nbLang', [['ko', '한글'], ['en', '영어']], lang)}</div>
@@ -1965,22 +2119,34 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
   </form>`;
 }
 
-// 새 책 입력 중 같은 제목의 책이 있으면 고르게 함
+// 새 책 입력 중 제목이 같거나 비슷한 책이 있으면 고르게 함. 직접 찾아 고른 책(data-pick)도 함께 보여 줌
+const nbPick = () => { const v = radioVal('nbSame'); return v && v !== 'new' && state.books.has(v) ? v : null; };
 function updateSameBox() {
   const box = $('#sameBox'); if (!box) return;
-  const title = $('#nbTitle').value.trim(); const lang = radioVal('nbLang');
-  const isbn = toIsbn13($('#nbIsbn').value);
-  let cands = titleMatches(title, lang);
-  if (isbn) cands = cands.filter(b => !b.isbn);
-  const prev = radioVal('nbSame');
+  const title = $('#nbTitle').value.trim(), lang = radioVal('nbLang');
+  const isbn = toIsbn13($('#nbIsbn').value), a = $('#nbAuthors').value.trim(), p = $('#nbPub').value.trim();
+  const same = titleMatches(title, lang).filter(b => !isbn || !b.isbn);
+  const near = similarBooks({ title, authors: a, lang }, b => (!isbn || !b.isbn) && !same.includes(b));
+  const picked = state.books.get($('#bookForm').dataset.pick);
+  const cands = [...new Set([...(picked ? [picked] : []), ...same, ...near.map(x => x.b)])];
   if (!cands.length) { box.innerHTML = ''; return; }
-  const a = $('#nbAuthors').value.trim(), p = $('#nbPub').value.trim();
-  const exact = cands.find(b => exactSame(b, a, p));
-  const sel = prev && (prev === 'new' || cands.some(b => b.id === prev)) ? prev : (exact ? exact.id : '');
-  box.innerHTML = `<div class="samebox"><b>같은 제목의 책이 ${cands.length}권 있어요. 어떤 책인가요?</b>
+  // 직접 고른 답만 이어 감. '다른 책이에요'는 그 뒤에 새로운 후보가 나오면 다시 물어봄
+  const prev = box.dataset.sel, seen = (box.dataset.seen || '').split('|');
+  const kept = prev === 'new' ? cands.every(b => seen.includes(b.id)) : cands.some(b => b.id === prev);
+  const must = same.length || near.some(x => x.score >= LIKELY); // 조금만 비슷한 책뿐이면 고르지 않아도 새 책으로 저장
+  const sel = kept ? prev : same.find(b => exactSame(b, a, p))?.id || (must ? '' : 'new');
+  if (!kept) delete box.dataset.sel;
+  const ask = same.length ? `같은 제목의 책이 ${same.length}권 있어요. 어떤 책인가요?` : near.length ? '제목이 비슷한 책이 있어요. 혹시 이 책인가요?' : '이 책으로 저장할게요';
+  box.innerHTML = `<div class="samebox"><b>${ask}</b>
     ${cands.map(b => `<label class="check"><input type="radio" name="nbSame" value="${esc(b.id)}"${sel === b.id ? ' checked' : ''}>
-      <span>${esc(b.title)}<small>${esc(bookSub(b) || '저자·출판사 미입력')}${b.isbn ? ' · ISBN ' + esc(b.isbn) : ''}</small></span></label>`).join('')}
-    <label class="check"><input type="radio" name="nbSame" value="new"${sel === 'new' ? ' checked' : ''}><span>다른 책이에요 (새로 등록)</span></label></div>`;
+      <span>${esc(b.title)}<small>${bookLine(b)}${b.isbn ? ' · ISBN ' + esc(b.isbn) : ''}</small></span></label>`).join('')}
+    <label class="check"><input type="radio" name="nbSame" value="new"${sel === 'new' ? ' checked' : ''}><span>다른 책이에요 (새로 등록)</span></label>
+    <p class="note" id="sameNote"${sel && sel !== 'new' ? '' : ' hidden'}>고른 책으로 저장돼요. 제목·단계·시리즈는 그대로 두고, 비어 있던 ISBN·표지 같은 칸만 채워요.</p></div>`;
+}
+function chooseSame(v) {
+  const box = $('#sameBox');
+  box.dataset.sel = v; box.dataset.seen = $$('[name=nbSame]').map(x => x.value).join('|');
+  $('#sameNote').hidden = v === 'new'; prefillRec('nb', nbPick());
 }
 
 // 이미 있는 책과 합칠 때: 직접 적은 AR이 추정값보다 먼저
@@ -1992,7 +2158,7 @@ function pickAR(ex, it) {
 
 async function openNewBook(isbn = '', ctx = 'record') {
   openSheet(bookForm({ mode: 'new', b: { isbn }, status: isbn ? '책 정보를 찾는 중…' : '', ctx }));
-  prefillRec('nb', null);
+  prefillRec('nb', nbPick());
   if (isbn) await fillLookup(isbn);
   else $('#nbIsbn')?.focus();
 }
@@ -2007,10 +2173,11 @@ async function fillLookup(isbn) {
   $('#nbCover').value = info.cover || '';
   $('#nbCoverBox').innerHTML = cover({ title: info.title, cover: info.cover }, 'cv lg');
   $('#nbCoverBox').dataset.pub = info.pubdate || '';
+  delete $('#sameBox').dataset.sel;
   setRadio('nbLang', detectLang(info.title));
   $('#nbStatus').textContent = '책 정보를 찾았어요. 맞는지 확인해 주세요.' + (info.pages ? '' : ' 전체 쪽수는 직접 적어 주세요.');
   if (fillLex(info.lex ?? null) && info.lex == null && !$('#nbAr').value && detectLang(info.title) === 'en') $('#nbArMsg').textContent = LEX_NONE;
-  updateSameBox(); prefillRec('nb', null);
+  updateSameBox(); prefillRec('nb', nbPick());
 }
 
 /* profile form */
@@ -2114,6 +2281,9 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
   if (hi >= 0) {
     const r = rows[hi];
     for (const k in H) { const j = at(r, H[k]); if (j >= 0) map[k] = j; }
+    // 음원 칸은 '우리집에 오디오 있는 책'처럼 긴 이름도 읽음. 음원 칸이 여럿이면 '우리집'이 든 칸이 먼저
+    const au = r.map((c, j) => j).filter(j => H.audio.test(r[j]) && r[j].length <= 30 && !Object.entries(map).some(([k, v]) => k !== 'audio' && v === j));
+    const home = au.find(j => /우리\s*집/.test(r[j])) ?? map.audio ?? au[0]; if (home != null) map.audio = home;
     // 앱이 따로 읽지 않는 칸들. 그중 '레벨·단계' 칸은 우리집 단계로 읽음
     const used = new Set(Object.values(map)); rest = r.map((c, j) => j).filter(j => r[j] && !used.has(j));
     stepAt = H_STEP.map(h => rest.find(j => h.test(r[j]) && r[j].length <= 12)).find(j => j != null) ?? -1;
@@ -2123,7 +2293,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
   for (const r of body) {
     const nonEmpty = r.filter(Boolean); if (!nonEmpty.length) continue;
     if (hi >= 0 ? nonEmpty.join('|') === rows[hi].filter(Boolean).join('|') : score(r) > 1) continue; // 쪽마다 되풀이되는 머리글
-    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, noAudio = false, step = '', series = '', cols = null;
+    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, noAudio = false, blankAudio = false, step = '', series = '', cols = null;
     if (hi >= 0 && !loose) {
       title = r[map.title] || ''; authors = map.author != null ? r[map.author] : ''; publisher = map.publisher != null ? r[map.publisher] : '';
       if (map.isbn != null) isbn = toIsbn13(r[map.isbn]) || '';
@@ -2131,7 +2301,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
       if (map.lang != null) lang = cellLang(r[map.lang]) || lang;
       if (map.ar != null) ar = normAR(r[map.ar]);
       if (map.lex != null) lex = normLex(r[map.lex]);
-      if (map.audio != null) { audio = yes(r[map.audio]); noAudio = !audio && !!r[map.audio]; } // 빈칸은 '없음'이 아니라 '안 적음'
+      if (map.audio != null) { audio = yes(r[map.audio]); noAudio = !audio && !!r[map.audio]; blankAudio = !r[map.audio]; }
       if (map.series != null) series = normSeries(r[map.series]);
       if (stepAt >= 0) step = r[stepAt] || '';
       cols = Object.fromEntries(rest.filter(j => j !== stepAt).map(j => [rows[hi][j], r[j] || '']));
@@ -2145,8 +2315,11 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
     if (!isbn) isbn = findIsbnIn(r);
     title = title.replace(/^\s*\d+[.)]\s+/, '').trim();
     if (isJunk(title) || title.length > 150) continue;
-    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, noAudio, step, series, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
+    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, noAudio, blankAudio, audioHead: map.audio != null ? rows[hi][map.audio].replace(/\s+/g, ' ') : '', step, series, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
   }
+  // 있는 책에만 O를 적고 나머지를 비워 둔 파일이면 빈칸은 '없음'. 칸이 통째로 비었거나 X도 섞어 적었으면 빈칸은 '안 적음'
+  const marked = out.some(i => i.audio) && !out.some(i => i.noAudio);
+  for (const i of out) if (!marked) i.blankAudio = false;
   return out;
 }
 
@@ -2221,7 +2394,7 @@ function previewImport(items, from = 'text') {
   items = items.filter(i => { const k = i.isbn || [norm(i.title), norm(i.authors), norm(i.publisher)].join('|'); if (!norm(i.title) || seen.has(k)) return false; seen.add(k); return true; });
   if (!items.length) { toast('책 제목을 찾지 못했어요'); return; }
   const heads = [...new Set(items.map(i => i.stepHead).filter(Boolean))], cols = [...new Set(items.flatMap(i => Object.keys(i.cols || {})))];
-  imp = { items, col: heads.length ? AUTO_COL : '', names: {}, from, over: false, keep: new Set(), drop: new Set() };
+  imp = { items, col: heads.length ? AUTO_COL : '', names: {}, from, over: false, audioOff: true, keep: new Set(), drop: new Set() };
   const hasLang = items.some(i => i.lang);
   const def = hasLang ? 'auto' : state.lib.lang;
   openSheet(`<h2>책 ${items.length}권을 찾았어요</h2>
@@ -2281,11 +2454,11 @@ function renderImSteps() {
 
 /* 이미 있는 책과 견주기: 파일의 줄마다 앱의 어느 책인지 한 번에 정함.
    first: 그 책과 짝지어진 첫 줄, sure: 내용을 바꿔도 되는 짝(ISBN이 서로 다르면 다른 판일 수 있어 바꾸지 않음) */
-const isbnDiff = (a, b) => !!(a.isbn && b.isbn && a.isbn !== b.isbn);
+const isbnDiff = (a, b) => !!(a.isbn && b.isbn && !isbnsOf(a).some(x => isbnsOf(b).includes(x)));
 function matchImport(mode, over) {
   const byIsbn = new Map(), byTitle = new Map(), used = new Set(), hits = new Map();
   for (const b of state.books.values()) {
-    if (b.isbn) byIsbn.set(b.isbn, b);
+    for (const x of isbnsOf(b)) byIsbn.set(x, b);
     const k = norm(b.title); byTitle.has(k) ? byTitle.get(k).push(b) : byTitle.set(k, [b]);
   }
   const link = (i, b, how) => { hits.set(i, { id: b.id, how, first: !used.has(b.id), sure: !used.has(b.id) && !isbnDiff(b, imp.items[i]) }); used.add(b.id); };
@@ -2317,10 +2490,11 @@ function importDiff(b, it, how) {
   put('series', '시리즈', b.series, it.series); put('pages', '쪽수', b.pages, it.pages, x => x + '쪽');
   if (en) {
     put('lex', '렉사일', b.lex, it.lex, fmtLex); if (!b.arEst) put('ar', 'AR', b.ar, it.ar);
-    if (b.audio && it.noAudio) out.push({ k: 'audio', v: false, text: '음원 있음 → 없음' });
   }
   return out;
 }
+// 파일의 음원 칸이 뜻하는 것: true(있음) | false(없음) | null(안 적음). PDF는 빈칸 자리가 어긋날 수 있어 빈칸을 '없음'으로 보지 않음
+const fileAudio = it => it.audio ? true : it.noAudio || (it.blankAudio && imp.from !== 'pdf') ? false : null;
 function renderImDiff() {
   const box = $('#imDiff'); if (!box) return;
   const mode = $('#imLang').value, opened = !!$('#imGone')?.open;
@@ -2341,7 +2515,14 @@ function renderImDiff() {
   const ids = new Set(gone.map(b => b.id)); imp.drop.forEach(id => { if (!ids.has(id)) imp.drop.delete(id); });
   const nRead = {}; if (gone.length) for (const r of state.reads.values()) nRead[r.bookId] = (nRead[r.bookId] || 0) + 1;
   const had = imp.plan.hits.size;
+  // 음원: 파일의 음원 칸대로. 있음 → 없음으로 바뀌는 책은 미리 보여 줌
+  const au = imp.items.filter(it => it.audioHead && importLang(it, mode) === 'en'), auHeads = [...new Set(au.map(it => it.audioHead))];
+  imp.off = new Set(); imp.plan.hits.forEach((h, i) => { const b = state.books.get(h.id); if (h.sure && b.audio && bookLang(b) === 'en' && fileAudio(imp.items[i]) === false) imp.off.add(i); });
+  const nAu = v => au.filter(it => fileAudio(it) === v).length;
   box.innerHTML = `${had ? `<p class="note"><b>새 책 ${imp.items.length - had}권 · 이미 있는 책 ${had}권</b></p>` : ''}
+    ${au.length ? `<div class="stepbox"><b>음원 칸: ${esc(auHeads.join(', '))}</b><p class="note">영어책 ${[['있음', nAu(true)], ['없음', nAu(false)], ['안 적음', nAu(null)]].filter(x => x[1]).map(([k, n]) => `${k} ${n}권`).join(' · ')}</p>
+      ${imp.off.size ? `<label class="check"><input type="checkbox" id="imAudioOff"${imp.audioOff ? ' checked' : ''}><span>앱에는 음원 있음인데 파일에는 없는 ${imp.off.size}권을 음원 없음으로 바꾸기</span></label>
+      <ul class="imsub">${[...imp.off].map(i => `<li><span>${esc(state.books.get(imp.plan.hits.get(i).id).title)}</span></li>`).join('')}</ul>` : ''}</div>` : ''}
     ${diffs.length ? `<div class="stepbox"><label class="check"><input type="checkbox" id="imFields"${imp.over ? ' checked' : ''}><span>저자·쪽수·시리즈 등도 이 파일대로 바꾸기 (${diffs.length}권)</span></label>
       <p class="note">앱과 파일에 다르게 적힌 책이에요. 앱에서 직접 고친 내용도 파일 내용으로 바뀌어요. 파일의 빈칸은 앱 내용을 지우지 않아요.</p>
       ${imp.over ? `<ul class="imsub">${diffs.map(([i, id, d]) => `<li><label><input type="checkbox" class="imkeep" data-i="${i}"${imp.keep.has(i) ? '' : ' checked'}>
@@ -2374,7 +2555,7 @@ function doImport() {
     const i = +cb.dataset.i, it = imp.items[i]; const lang = importLang(it, mode), step = importStep(it) || null;
     const hit = imp.plan.hits.get(i), ex = state.books.get(hit?.id) || findLoose({ ...it, lang }); // 뒤쪽은 방금 넣은 책과 겹치는 줄
     if (ex) {
-      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && hit?.first && step) || ex.step || step, series: ex.series || it.series || null };
+      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: !!(ex.audio || it.audio) && !(imp.audioOff && imp.off.has(i)), step: (over && hit?.first && step) || ex.step || step, series: ex.series || it.series || null };
       if (hit?.sure && !ex.isbn && it.isbn) upd.isbn = it.isbn;
       const diff = imp.over && hit?.sure && !imp.keep.has(i) && imp.diffs.get(i);
       if (diff) {
@@ -2411,7 +2592,7 @@ function pasteSheet() {
    1) 주 카메라(초점 맞는 카메라)를 고르고 고해상도로 받음  2) 연속 초점 + 기본 2배 확대(가까이 대지 않아도 됨)
    3) 화면을 누르면 그 자리에 초점  4) 가운데 띠 영역을 잘라서 인식 (전체 화면과 번갈아)
    5) 그래도 안 되면 폰 기본 카메라로 사진을 찍어 읽기 */
-const scan = { stream: null, track: null, caps: {}, timer: 0, tipT: 0, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0, detect: null, cams: [], flip: false, found: false, run: 0, loop: 0, starting: false };
+const scan = { stream: null, track: null, caps: {}, timer: 0, tipT: 0, torch: false, bad: '', mode: 'record', seen: new Set(), last: 0, added: 0, detect: null, cams: [], flip: false, found: false, run: 0, loop: 0, starting: false, alike: [] };
 const scv = document.createElement('canvas');
 const scx = scv.getContext('2d', { willReadFrequently: true });
 
@@ -2534,7 +2715,7 @@ const camError = e => (({
 async function openScanner(mode = 'record') {
   if (!cur()) { toast('먼저 프로필을 만들어 주세요'); return; }
   closeSheet(true);
-  Object.assign(scan, { mode, seen: new Set(), last: 0, added: 0, bad: '', found: false, torch: false });
+  Object.assign(scan, { mode, seen: new Set(), last: 0, added: 0, bad: '', found: false, torch: false, alike: [] });
   $('#scanner').hidden = false; $('#scanner').classList.toggle('shelf', mode === 'shelf'); pushModal();
   await beginCamera();
 }
@@ -2669,7 +2850,9 @@ async function shelfAddIsbn(isbn) {
     cover: info?.cover || '', pubdate: info?.pubdate || '', lang, ...(lang === 'en' && info?.lex != null ? { lex: info.lex, ar: lexToAR(info.lex), arEst: lexToAR(info.lex) != null } : {}), owned: true, needsInfo: !info, createdAt: Date.now()
   });
   scan.added++;
-  msg(info ? `담았어요 (${scan.added}권째): ${info.title}` : `정보를 못 찾아 번호로 담았어요 (${scan.added}권째). 나중에 제목을 고쳐 주세요.`);
+  const near = info && !same && similarBooks({ title: info.title, authors: info.authors, lang }, b => b.id !== isbn && !b.isbn, 1).find(x => x.score >= LIKELY);
+  if (near) scan.alike.push([isbn, near.b.id]);
+  msg(near ? `담았어요 (${scan.added}권째): ${info.title}. 비슷한 책이 있어서 스캔을 마치면 확인할게요.` : info ? `담았어요 (${scan.added}권째): ${info.title}` : `정보를 못 찾아 번호로 담았어요 (${scan.added}권째). 나중에 제목을 고쳐 주세요.`);
   render();
 }
 function closeScanner(fromPop, keepHistory) {
@@ -2677,8 +2860,18 @@ function closeScanner(fromPop, keepHistory) {
   clearTimeout(scan.timer); clearTimeout(scan.tipT); scan.timer = 0; scan.run++; scan.loop++; scan.starting = false;
   stopStream(); scan.torch = false;
   $('#video').srcObject = null; $('#scanner').hidden = true;
-  if (scan.mode === 'shelf' && scan.added) toast(`책장에 ${scan.added}권 담았어요`);
+  if (scan.mode === 'shelf' && scan.added && !scan.alike.length) toast(`책장에 ${scan.added}권 담았어요`);
+  const alike = scan.alike; scan.alike = [];
+  if (alike.length) { const show = () => openAlike(alike); if (fromPop) setTimeout(show); else show(); return; }
   if (!fromPop && !keepHistory) popModal();
+}
+// 책장에 연속으로 담은 책 가운데 비슷한 책이 이미 있던 것들
+function openAlike(pairs) {
+  const list = pairs.map(p => p.map(id => state.books.get(id))).filter(([a, b]) => a && b);
+  if (!list.length) { $('#sheet').hidden ? popModal() : closeSheet(); return; }
+  openSheet(`<h2>같은 책인지 확인해 주세요</h2><p class="note">방금 담은 책과 제목이 비슷한 책이 이미 있어요. 같은 책이면 합치고, 다른 책이면 그대로 두세요.</p>
+    ${list.map(([a, b]) => `<div class="alike"><span><b>${esc(a.title)}</b><small>이미 있는 책: ${esc(b.title)}</small></span><button class="ghost" data-act="mergePick" data-a="${esc(a.id)}" data-id="${esc(b.id)}">합치기</button></div>`).join('')}
+    <div class="btns"><button class="ghost" data-act="closeSheet">닫기</button></div>`, () => openAlike(pairs));
 }
 function onIsbn(isbn) {
   const b = findByIsbn(isbn);
@@ -2784,6 +2977,17 @@ document.addEventListener('click', async e => {
       if (confirm(`${fmtDate(r.date)} ${isVideo(r) ? '영어영상 ' : ''}기록(${recLabel(r)})을 지울까요?`)) { store.del('reads', id); if ($('#videoForm')) closeSheet(); else if ($('#readForm')) openBook(r.bookId); render(); }
       break;
     }
+    // 책장에서 찾아 고르기 · 합치기
+    case 'nbFind':
+      $('#findBox').innerHTML = `<label for="nbFindQ">우리집 책장에서 찾기</label><input type="search" id="nbFindQ" placeholder="제목, 시리즈, 저자" autocomplete="off"><div id="nbHits"></div>`;
+      $('#nbFindQ').focus(); break;
+    case 'nbTake':
+      $('#bookForm').dataset.pick = id; $('#sameBox').dataset.sel = id; if (!$('#nbTitle').value.trim()) $('#nbTitle').value = state.books.get(id)?.title || '';
+      updateSameBox(); chooseSame(id); $('#nbFindQ').value = ''; $('#nbHits').innerHTML = '';
+      $('#sameBox').scrollIntoView({ block: 'center' }); break;
+    case 'merge': openMerge(id); break;
+    case 'mergePick': openMergeAsk(btn.dataset.a || $('#mergeForm').dataset.id, id); break;
+    case 'mergeUndo': undoMerge(id); break;
     case 'editBook': openSheet(bookForm({ mode: 'edit', b: state.books.get(id) })); break;
     case 'delBook': {
       const rs = [...state.reads.values()].filter(r => r.bookId === id);
@@ -3053,12 +3257,14 @@ function onSubmit(f) {
     // 같은 제목의 책 선택
     updateSameBox();
     const pick = radioVal('nbSame');
-    if ($('#sameBox')?.children.length && !pick) { toast('같은 제목의 책이 있어요. 어떤 책인지 골라 주세요.'); $('#sameBox').scrollIntoView({ block: 'center' }); return; }
-    let ex = (isbn && findByIsbn(isbn)) || (pick && pick !== 'new' ? state.books.get(pick) : null);
+    if ($('#sameBox')?.children.length && !pick) { toast('같은 책일 수 있는 책이 있어요. 어떤 책인지 골라 주세요.'); $('#sameBox').scrollIntoView({ block: 'center' }); return; }
+    const byIsbn = isbn && findByIsbn(isbn), chosen = pick && pick !== 'new' ? state.books.get(pick) : null;
+    if (byIsbn && chosen && byIsbn !== chosen) { toast(`이 ISBN은 이미 '${byIsbn.title}'에 있어요. 같은 책이면 책 화면에서 합쳐 주세요.`); return; }
+    const ex = byIsbn || chosen;
     let id;
     if (ex) {
       id = ex.id;
-      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: fields.lex ?? ex.lex ?? null, audio: !!(ex.audio || fields.audio), step: ex.step || fields.step, series: ex.series || fields.series, owned: ex.owned || owned });
+      store.put('books', { ...ex, cover: ex.cover || fields.cover || '', isbn: ex.isbn || '', ...withIsbn(ex, isbn), authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: ($('#nbLex').dataset.auto ? ex.lex ?? fields.lex : fields.lex ?? ex.lex) ?? null, audio: !!(ex.audio || fields.audio), step: ex.step || fields.step, series: ex.series || fields.series, owned: ex.owned || owned });
     } else {
       id = isbn || 'm-' + uid();
       store.put('books', { id, isbn: isbn || '', ...fields, pubdate: $('#nbCoverBox')?.dataset.pub || '', createdAt: Date.now() });
@@ -3083,6 +3289,7 @@ function onSubmit(f) {
     const rec = saveRecord('ad', f.dataset.id);
     if (rec) { setDur('ad', 0); toast(recToast(rec)); render(); prefillRec('ad', f.dataset.id); }
   }
+  if (f.id === 'mergeAsk') { const k = radioVal('mgKeep'); doMerge(k, k === f.dataset.a ? f.dataset.b : f.dataset.a); }
   if (f.id === 'readForm') saveReadEdit(f.dataset.id);
   if (f.id === 'videoForm') {
     const minutes = durTotal('vf');
@@ -3150,12 +3357,16 @@ function onSubmit(f) {
   }
 }
 
+// 책 찾는 칸에서 엔터를 눌러도 책이 저장되지 않게
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'nbFindQ') { e.preventDefault(); e.target.blur(); } });
 let sameT = 0;
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { state.query = t.value; state.homeLimit = 60; renderHomeList(); }
   if (t.id === 'lq') { state.lib.q = t.value; state.lib.limit = 100; renderShelfList(); }
   if (['nbTitle', 'nbAuthors', 'nbPub', 'nbIsbn'].includes(t.id)) { clearTimeout(sameT); sameT = setTimeout(updateSameBox, 250); }
+  if (t.id === 'nbFindQ') $('#nbHits').innerHTML = searchHtml(t.value, 'nbTake');
+  if (t.id === 'mgQ') $('#mgHits').innerHTML = searchHtml(t.value, 'mergePick', $('#mergeForm').dataset.id);
   if (/^(ad|nb|er)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
   if (t.id === 'nbLex') { t.dataset.auto = ''; estAR(normLex(t.value)); }
   if (t.id === 'nbAr') { t.dataset.est = ''; $('#nbArMsg').textContent = ''; }
@@ -3163,7 +3374,7 @@ document.addEventListener('input', e => {
   if (/^(vf|ad|nb|er)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
   if (t.id === 'chTarget' && radioVal('chKind') === 'shelf') syncChShelf();
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
-  if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : null); }
+  if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : nbPick()); }
 });
 function progressOfForm(pfx) {
   if (pfx !== 'ad') return null; const id = $('#addRead')?.dataset.id; const b = state.books.get(id);
@@ -3173,14 +3384,16 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'adWho' && sheetRefresh) { $('#adFrom').value = ''; $('#adTo').value = ''; sheetRefresh(); prefillRec('ad', $('#addRead').dataset.id); }
   if (t.name === 'adKind' || t.name === 'adStatus') prefillRec('ad', $('#addRead')?.dataset.id);
-  if (t.name === 'nbKind' || t.name === 'nbStatus' || t.id === 'nbWho') prefillRec('nb', null);
+  if (t.name === 'nbKind' || t.name === 'nbStatus' || t.id === 'nbWho') prefillRec('nb', nbPick());
+  if (t.name === 'nbSame') chooseSame(t.value);
+  if (t.name === 'mgKeep') { const f = $('#mergeAsk'); openMergeAsk(f.dataset.a, f.dataset.b, t.value); }
   if (t.name === 'erKind') { const l = document.querySelector('[data-for="erStatus-reading"]'); if (l) l.textContent = t.value === 'listen' ? '듣는 중' : '읽는 중'; }
   if (t.name === 'wfSel') wfPick(t.value);
   if (t.id === 'libAudio') { state.lib.audio = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.id === 'libWho') { state.lib.who = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.id === 'libStep') { state.lib.step = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.id === 'libSort') { state.lib.sort = t.value; LS.set('bf-libsort', t.value); state.lib.limit = 100; renderShelfList(); }
-  if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
+  if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', nbPick()); }
   if (t.id === 'nbRec') $('#recFields').hidden = !t.checked;
   if (['chUnit', 'chKind', 'chLang', 'chWho'].includes(t.name) || t.id === 'chStart' || t.id === 'chEnd') syncChForm();
   if (t.name === 'chStep') { chSteps = $$('[name=chStep]:checked').map(x => x.value); syncChShelf(); }
@@ -3195,6 +3408,7 @@ document.addEventListener('change', async e => {
   if (t.classList?.contains('imname')) { t.value = imp.names[t.dataset.v] = normStep(t.value); updateImport(); }
   if (t.id === 'imLang') renderImDiff();
   if (t.closest?.('.imlist')) updateImport();
+  if (t.id === 'imAudioOff') imp.audioOff = t.checked;
   if (t.id === 'imFields') { imp.over = t.checked; renderImDiff(); }
   if (t.classList?.contains('imkeep')) imp.keep[t.checked ? 'delete' : 'add'](+t.dataset.i);
   if (t.classList?.contains('imdrop')) { imp.drop[t.checked ? 'add' : 'delete'](t.dataset.id); updateImport(); }

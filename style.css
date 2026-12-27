@@ -594,3 +594,23 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .stepbox .imsub label{display:flex;align-items:center;gap:10px;margin:0;padding:8px 0;font-weight:400;font-size:15px;cursor:pointer}
 .stepbox .imsub input{width:20px;height:20px;min-height:0;flex:none;accent-color:var(--red)}
 .stepbox .imsub span{flex:1;min-width:0;display:flex;flex-direction:column}
+
+/* 비슷한 책 고르기 · 합치기 */
+#findBox{margin-top:10px}
+.samebox .note{margin:10px 0 0}
+.samebox small em,.picks small em{font-style:normal;font-weight:700;color:var(--sun-ink);margin-left:6px;white-space:nowrap}
+.picks{list-style:none;margin:8px 0 0;padding:0}
+.picks button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);padding:8px 0;border-radius:0}
+.picks span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.picks b{font-size:15px}
+.picks small{color:var(--mute);font-weight:500;font-size:13px}
+.alike{display:flex;align-items:center;gap:10px;background:var(--sun-soft);border-radius:14px;padding:10px 14px;margin-top:12px;font-size:14px}
+.alike>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.alike small{display:block;color:var(--mute);font-size:13px}
+.alike .ghost{flex:none}
+.mgsum{background:var(--card);border-radius:14px;padding:6px 14px;margin:8px 0}
+.mgsum div{display:flex;gap:12px;padding:6px 0;font-size:15px}
+.mgsum dt{flex:0 0 84px;color:var(--mute)}
+.mgsum dd{margin:0;min-width:0;overflow-wrap:anywhere;font-weight:600}
+.mgwarn{margin:8px 0 0;padding-left:20px;font-size:14px;color:var(--sun-ink)}
+.mgwarn li{margin-top:6px}
