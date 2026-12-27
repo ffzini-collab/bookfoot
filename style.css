@@ -553,7 +553,7 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .updbar button{border:0;min-height:44px;padding:0 16px;border-radius:10px;background:var(--red);color:#fff;font-weight:700}
 
 /* ===== v4.9 AR 자동 찾기 ===== */
-#enBox .arfind{align-self:end}
+#enBox .arfind{grid-column:1/-1}
 #enBox .note{grid-column:1/-1;margin:0}
 #enBox .note:empty{display:none}
 .linkb{background:none;border:0;padding:6px 0;min-height:0;font:inherit;color:var(--blue);text-decoration:underline}
