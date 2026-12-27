@@ -88,7 +88,12 @@ const audioTag = b => bookLang(b) !== 'en' ? '' : (b?.audio ? '<span class="tag 
 // 렉사일 지수: 숫자로 저장 (470L → 470, 초보 단계 BR100L → -100)
 const normLex = v => { const m = String(v ?? '').trim().match(/^(br)?\s*(\d{1,4})\s*l?$/i); return !m || +m[2] > 2000 ? null : m[1] ? -m[2] : +m[2]; };
 const fmtLex = n => n == null || n === '' ? '' : n < 0 ? `BR${-n}L` : `${n}L`;
-const lvTags = b => bookLang(b) !== 'en' ? '' : `${b?.lex != null ? `<span class="tag lv lx">렉사일 ${esc(fmtLex(b.lex))}</span>` : ''}${b?.ar != null && b.ar !== '' ? `<span class="tag lv">AR ${b.arEst ? '약 ' : ''}${esc(b.ar)}</span>` : ''}${audioTag(b)}`;
+const lvTags = b => stepTag(b) + (bookLang(b) !== 'en' ? '' : `${b?.lex != null ? `<span class="tag lv lx">렉사일 ${esc(fmtLex(b.lex))}</span>` : ''}${b?.ar != null && b.ar !== '' ? `<span class="tag lv">AR ${b.arEst ? '약 ' : ''}${esc(b.ar)}</span>` : ''}${audioTag(b)}`);
+// 우리집 단계: 가족이 직접 정하는 이름 (books.step). 숫자만 적으면 '3' → '3단계'
+const normStep = v => { const s = String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 20); return /^\d+(\.\d+)?(\s?단계)?$/.test(s) ? s.replace(/\s?단계$/, '') + '단계' : s; };
+const stepTag = b => b?.step ? `<span class="tag stp">${esc(b.step)}</span>` : '';
+const bySteps = (a, b) => !a - !b || String(a || '').localeCompare(String(b || ''), 'ko', { numeric: true }); // 단계 없는 책은 맨 뒤
+const stepNames = () => [...new Set([...state.books.values()].map(b => b.step).filter(Boolean))].sort(bySteps);
 const yes = v => /^(y|yes|o|○|◯|●|v|✓|✔|있음|있어요|보유|유|true|1|cd|mp3)$/i.test(String(v ?? '').trim());
 
 const LS = {
@@ -106,8 +111,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.10';
-const BUILD = 'bookfoot-v14'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.11';
+const BUILD = 'bookfoot-v15'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -137,7 +142,7 @@ const state = {
   current: LS.get('bf-current', null),
   view: 'home', query: '', homeMode: 'dates', homeType: 'all', homeLimit: 60,
   cal: { month: today().slice(0, 7), sel: today() }, presetDate: null,
-  lib: { tab: 'shelf', wtab: 'want', lang: 'ko', q: '', filter: 'all', audio: 'all', limit: 100 },
+  lib: { tab: 'shelf', wtab: 'want', lang: 'ko', q: '', filter: 'all', audio: 'all', step: 'all', sort: LS.get('bf-libsort', 'title'), limit: 100 },
   stats: { tab: 'stats', period: 'month', anchor: today(), who: null, type: 'all', metric: 'books', chart: LS.get('bf-chart', 'bar'), gotWho: 'all' },
   mode: 'local', loaded: true, sync: '',
 };
@@ -619,6 +624,10 @@ function shelfHtml() {
   const L = state.lib; const p = cur();
   const owned = [...state.books.values()].filter(b => b.owned);
   const n = { ko: 0, en: 0 }; for (const b of owned) n[bookLang(b)]++;
+  const sc = {}; for (const b of owned) if (bookLang(b) === L.lang) sc[b.step || ''] = (sc[b.step || ''] || 0) + 1;
+  const steps = Object.keys(sc).filter(Boolean).sort(bySteps);
+  if (L.step !== 'all' && !sc[L.step]) L.step = 'all'; // 이름이 바뀌었거나 없어진 단계
+  const sel = v => L.step === v ? ' selected' : '';
   return `
     <div class="langtabs">${['ko', 'en'].map(l => `<button data-act="libLang" data-v="${l}" class="${L.lang === l ? 'on ' + l : ''}">
       <b>${LANG_LABEL[l]}</b><span>${n[l]}권</span></button>`).join('')}</div>
@@ -631,8 +640,10 @@ function shelfHtml() {
     <input type="file" id="shelfFile" accept=".xlsx,.xls,.csv,.pdf,.txt" hidden>
     <input id="lq" type="search" placeholder="${LANG_LABEL[L.lang]} 책장에서 찾기" value="${esc(L.q)}" autocomplete="off">
     ${chips('libFilter', [['all', '전체'], ['unread', `${p.name} · 아직 안 읽음`], ['read', `${p.name} · 읽음`]], L.filter)}
-    ${L.lang === 'en' ? `<div class="filters">
-      <label class="inl">음원<select id="libAudio"><option value="all">전체</option><option value="yes"${L.audio === 'yes' ? ' selected' : ''}>음원 있음</option><option value="no"${L.audio === 'no' ? ' selected' : ''}>음원 없음</option></select></label>
+    ${steps.length || L.lang === 'en' ? `<div class="filters">
+      ${steps.length ? `<label class="inl">단계<select id="libStep"><option value="all">전체</option>${steps.map(s => `<option value="${esc(s)}"${sel(s)}>${esc(s)} (${sc[s]}권)</option>`).join('')}${sc[''] ? `<option value=""${sel('')}>단계 없음 (${sc['']}권)</option>` : ''}</select></label>
+      <label class="inl">순서<select id="libSort"><option value="title">제목순</option><option value="step"${L.sort === 'step' ? ' selected' : ''}>단계순</option></select></label>` : ''}
+      ${L.lang === 'en' ? `<label class="inl">음원<select id="libAudio"><option value="all">전체</option><option value="yes"${L.audio === 'yes' ? ' selected' : ''}>음원 있음</option><option value="no"${L.audio === 'no' ? ' selected' : ''}>음원 없음</option></select></label>` : ''}
     </div>` : ''}
     <div id="shelfList"></div>`;
 }
@@ -643,20 +654,23 @@ function renderShelfList() {
   const c = {};
   for (const r of state.reads.values()) if (r.profileId === p.id) { const o = (c[r.bookId] ||= { read: 0, listen: 0, any: 0 }); o.any++; if (isDone(r)) o[kindOf(r)]++; }
   const all = [...state.books.values()].filter(b => b.owned && bookLang(b) === L.lang);
+  const grouped = L.sort === 'step' && all.some(b => b.step);
   const list = all.filter(b => (!q || [b.title, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q)))
     && (L.filter === 'all' || (L.filter === 'unread' ? !c[b.id] : !!c[b.id]))
-    && (L.lang !== 'en' || L.audio === 'all' || (L.audio === 'yes' ? !!b.audio : !b.audio)))
-    .sort((a, b) => a.title.localeCompare(b.title, 'ko') || (a.authors || '').localeCompare(b.authors || '', 'ko'));
+    && (L.lang !== 'en' || L.audio === 'all' || (L.audio === 'yes' ? !!b.audio : !b.audio))
+    && (L.step === 'all' || (b.step || '') === L.step))
+    .sort((a, b) => (grouped && bySteps(a.step, b.step)) || a.title.localeCompare(b.title, 'ko') || (a.authors || '').localeCompare(b.authors || '', 'ko'));
   if (!all.length) {
     box.innerHTML = `<p class="empty">${LANG_LABEL[L.lang]} 책장이 비어 있어요.<br>바코드로 찍거나 엑셀·PDF 목록을 불러와 보세요.</p>`;
     return;
   }
   const lim = list.slice(0, L.limit);
+  const per = {}; if (grouped) for (const b of list) per[b.step || ''] = (per[b.step || ''] || 0) + 1;
   const nAu = L.lang === 'en' ? list.filter(b => b.audio).length : 0;
   box.innerHTML = `<p class="note">${list.length}권${list.length !== all.length ? ` / 전체 ${all.length}권` : ''}${L.lang === 'en' ? ` · 음원 있음 ${nAu}권` : ''}</p>
-    <ul class="list">${lim.map(b => {
-    const k = c[b.id];
-    return `<li><button class="row" data-act="book" data-id="${esc(b.id)}">${cover(b)}
+    <ul class="list">${lim.map((b, i) => {
+    const k = c[b.id], st = b.step || '';
+    return `${grouped && (!i || (lim[i - 1].step || '') !== st) ? `<li class="stephead"><b>${esc(st || '단계 없음')}</b> ${per[st]}권</li>` : ''}<li><button class="row" data-act="book" data-id="${esc(b.id)}">${cover(b)}
       <span class="meta"><b>${esc(b.title)}</b><small>${esc(bookSub(b))}${b.pages ? ` · ${b.pages}쪽` : ''}</small>${lvTags(b) || ratingOf(b, p.id) ? `<small>${lvTags(b)}${starsMini(ratingOf(b, p.id))}</small>` : ''}${b.needsInfo ? '<small class="warn">책 정보를 채워 주세요</small>' : ''}</span>
       <span class="badges">${k ? `${k.read ? `<span class="badge re">읽기 ${k.read}</span>` : ''}${k.listen ? `<span class="badge ls">듣기 ${k.listen}</span>` : ''}${!k.read && !k.listen ? '<span class="badge">진행 중</span>' : ''}` : '<span class="badge">안 읽음</span>'}</span>
     </button></li>`;
@@ -1848,6 +1862,8 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
       <label>전체 쪽수<input id="nbTotal" type="number" inputmode="numeric" min="1" value="${esc(b.pages || '')}" placeholder="선택"></label>
       <div><label>구분</label>${radios('nbLang', [['ko', '한글'], ['en', '영어']], lang)}</div>
     </div>
+    <label>우리집 단계 (선택)<input id="nbStep" maxlength="20" list="nbSteps" value="${esc(b.step || '')}" autocomplete="off" placeholder="예: 1단계"></label>
+    <datalist id="nbSteps">${stepNames().map(s => `<option value="${esc(s)}">`).join('')}</datalist>
     <div id="enBox" class="two"${lang === 'en' ? '' : ' hidden'}>
       <label>렉사일 지수<input id="nbLex" autocomplete="off" autocapitalize="characters" maxlength="8" value="${esc(fmtLex(b.lex))}" placeholder="예: 470L"></label>
       <label>AR 지수<input id="nbAr" type="number" inputmode="decimal" step="0.1" min="0" max="19.9" value="${esc(b.ar ?? '')}" data-est="${b.arEst ? 1 : ''}" placeholder="예: 2.5"></label>
@@ -1997,6 +2013,7 @@ const H = {
   audio: /음원|^cd$|mp3|오디오|audio|세이펜/i,
   lang: /언어|구분|language|lang/i
 };
+const H_STEP = [/우리집\s*단계/, /단계|레벨|등급|level/i];
 const cellLang = v => /영|eng|^en$|english/i.test(v) ? 'en' : /한|국|kor|^ko$|korean/i.test(v) ? 'ko' : null;
 const langToken = v => /^(영어|영문|영어책|eng|en|english)$/i.test(v) ? 'en' : /^(한글|국문|한글책|국내|ko|kor|korean)$/i.test(v) ? 'ko' : null;
 const isJunk = s => !s || /^[\d\s.,\-()/:]+$/.test(s) || /^(page|p\.)\s*\d+/i.test(s);
@@ -2004,17 +2021,25 @@ const findIsbnIn = cells => { for (const c of cells) { const m = String(c).match
 
 function rowsToItems(rows, sheetLang = null, loose = false) {
   rows = rows.map(r => r.map(c => String(c ?? '').trim()));
-  let hi = -1; const map = {};
-  for (let i = 0; i < Math.min(rows.length, 15); i++) {
-    const r = rows[i]; const ti = r.findIndex(c => H.title.test(c) && c.length <= 12);
-    if (ti >= 0) { hi = i; for (const k in H) { const j = r.findIndex(c => H[k].test(c) && c.length <= 12); if (j >= 0) map[k] = j; } map.title = ti; break; }
+  let hi = -1, stepAt = -1, rest = []; const map = {};
+  // 첫 15줄 가운데 칸 이름(제목·저자·출판사 …)이 가장 많은 줄이 머리글. 'Book'이 든 책 제목이나 표 제목을 머리글로 잘못 보지 않게
+  const at = (r, re) => r.findIndex(c => re.test(c) && c.length <= 12);
+  const score = r => Object.values(H).filter(re => at(r, re) >= 0).length;
+  let best = 0;
+  rows.slice(0, 15).forEach((r, i) => { if (at(r, H.title) >= 0 && score(r) > best) { best = score(r); hi = i; } });
+  if (hi >= 0) {
+    const r = rows[hi];
+    for (const k in H) { const j = at(r, H[k]); if (j >= 0) map[k] = j; }
+    // 앱이 따로 읽지 않는 칸들. 그중 '레벨·단계' 칸은 우리집 단계로 읽음
+    const used = new Set(Object.values(map)); rest = r.map((c, j) => j).filter(j => r[j] && !used.has(j));
+    stepAt = H_STEP.map(h => rest.find(j => h.test(r[j]) && r[j].length <= 12)).find(j => j != null) ?? -1;
   }
   const out = [];
   const body = hi >= 0 ? rows.slice(hi + 1) : rows;
   for (const r of body) {
     const nonEmpty = r.filter(Boolean); if (!nonEmpty.length) continue;
-    if (nonEmpty.some(c => H.title.test(c) && c.length <= 12) && nonEmpty.length <= 8) continue;
-    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null;
+    if (hi >= 0 ? nonEmpty.join('|') === rows[hi].filter(Boolean).join('|') : score(r) > 1) continue; // 쪽마다 되풀이되는 머리글
+    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, step = '', cols = null;
     if (hi >= 0 && !loose) {
       title = r[map.title] || ''; authors = map.author != null ? r[map.author] : ''; publisher = map.publisher != null ? r[map.publisher] : '';
       if (map.isbn != null) isbn = toIsbn13(r[map.isbn]) || '';
@@ -2023,22 +2048,27 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
       if (map.ar != null) ar = normAR(r[map.ar]);
       if (map.lex != null) lex = normLex(r[map.lex]);
       if (map.audio != null) audio = yes(r[map.audio]);
+      if (stepAt >= 0) step = r[stepAt] || '';
+      cols = Object.fromEntries(rest.filter(j => j !== stepAt).map(j => [rows[hi][j], r[j] || '']));
     } else {
       const lc = nonEmpty.find(c => langToken(c));
       if (lc) lang = langToken(lc);
-      const at = nonEmpty.find(c => /^ar\s*\d{1,2}(\.\d)?$/i.test(c)); if (at) ar = normAR(at);
-      const keep = nonEmpty.filter(c => !isJunk(c) && !toIsbn13(c.replace(/\s/g, '')) && !langToken(c) && c !== at);
+      const arAt = nonEmpty.find(c => /^ar\s*\d{1,2}(\.\d)?$/i.test(c)); if (arAt) ar = normAR(arAt);
+      const keep = nonEmpty.filter(c => !isJunk(c) && !toIsbn13(c.replace(/\s/g, '')) && !langToken(c) && c !== arAt);
       title = keep[0] || ''; authors = keep[1] && keep[1].length <= 40 ? keep[1] : ''; publisher = keep[2] && keep[2].length <= 30 ? keep[2] : '';
     }
     if (!isbn) isbn = findIsbnIn(r);
     title = title.replace(/^\s*\d+[.)]\s+/, '').trim();
     if (isJunk(title) || title.length > 150) continue;
-    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio });
+    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, step, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
   }
   return out;
 }
 
 function parseText(text) {
+  // 엑셀에서 첫 줄(칸 이름)까지 복사해 붙였으면 엑셀 파일처럼 칸 이름으로 읽음
+  const rows = text.split(/\r?\n/).filter(l => l.trim()).map(l => l.split('\t'));
+  if (rows[0]?.length > 1 && rows[0].some(c => H.title.test(c) && c.trim().length <= 12)) return rowsToItems(rows);
   return text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
     const parts = l.split(/\t|\s+\/\s+|\s\|\s/).map(s => s.trim());
     const isbn = findIsbnIn(parts);
@@ -2105,7 +2135,8 @@ function previewImport(items, fromPdf = false) {
   const seen = new Set();
   items = items.filter(i => { const k = i.isbn || [norm(i.title), norm(i.authors), norm(i.publisher)].join('|'); if (!norm(i.title) || seen.has(k)) return false; seen.add(k); return true; });
   if (!items.length) { toast('책 제목을 찾지 못했어요'); return; }
-  imp = { items };
+  const heads = [...new Set(items.map(i => i.stepHead).filter(Boolean))], cols = [...new Set(items.flatMap(i => Object.keys(i.cols || {})))];
+  imp = { items, col: heads.length ? AUTO_COL : '', names: {} };
   const hasLang = items.some(i => i.lang);
   const def = hasLang ? 'auto' : state.lib.lang;
   openSheet(`<h2>책 ${items.length}권을 찾았어요</h2>
@@ -2116,11 +2147,49 @@ function previewImport(items, fromPdf = false) {
       <option value="en"${def === 'en' ? ' selected' : ''}>모두 영어책</option>
       <option value="auto"${def === 'auto' ? ' selected' : ''}>자동 (파일의 구분 칸, 없으면 한글이 있으면 한글책)</option>
     </select>
+    ${heads.length || cols.length ? `<label for="imCol">우리집 단계로 읽을 칸</label>
+    <select id="imCol"><option value="">읽지 않기</option>
+      ${heads.length ? `<option value="${AUTO_COL}" selected>${esc(heads.join(', '))}</option>` : ''}
+      ${cols.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+    </select>
+    <div id="imSteps"></div>` : ''}
     <div class="imtools"><span id="imCount"></span><button type="button" data-act="imAll" data-v="1">모두 선택</button><button type="button" data-act="imAll" data-v="0">모두 해제</button></div>
     <ul class="imlist">${items.map((it, i) => `<li><label><input type="checkbox" data-i="${i}" checked>
-      <span><b>${esc(it.title)}</b><small>${esc([it.authors, it.publisher, it.pages ? it.pages + '쪽' : '', it.lex != null ? '렉사일 ' + fmtLex(it.lex) : '', it.ar != null ? 'AR ' + it.ar : '', it.audio ? '음원 있음' : '', it.isbn].filter(Boolean).join(' · '))}</small></span>
+      <span><b>${esc(it.title)}</b><small>${esc([it.authors, it.publisher, it.pages ? it.pages + '쪽' : '', it.lex != null ? '렉사일 ' + fmtLex(it.lex) : '', it.ar != null ? 'AR ' + it.ar : '', it.audio ? '음원 있음' : '', it.isbn].filter(Boolean).join(' · '))}</small><small class="ist" data-i="${i}"></small></span>
       <em class="lt" data-i="${i}"></em></label></li>`).join('')}</ul>
     <div class="btns sticky"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary" data-act="imDo">책장에 넣기</button></div>`);
+  renderImSteps();
+}
+
+/* 엑셀의 레벨 값 → 가족이 정한 단계 이름. 파일에 적힌 원래 값은 책에 저장하지 않음 */
+const AUTO_COL = '*';
+const MAX_STEPS = 60;
+const rawStep = it => !imp.col ? '' : String((imp.col === AUTO_COL ? it.step : it.cols?.[imp.col]) ?? '').trim().replace(/\s+/g, ' ');
+const importStep = it => { const v = rawStep(it); return v ? normStep(imp.names[v]) : ''; };
+// 처음 보여 줄 이름: 지난번에 정한 이름 → 이미 쓰는 단계 이름 → 값에 든 숫자('3' → '3단계'). 겹치면 비워 두고 직접 적게 함
+function suggestSteps(raws) {
+  const saved = LS.get('bf-steps', {}), known = new Set(stepNames()), names = {}, taken = new Set();
+  const own = v => Object.hasOwn(saved, v) ? saved[v] : known.has(normStep(v)) ? normStep(v) : null;
+  for (const v of raws) { const n = own(v); if (n != null) { names[v] = n; taken.add(n); } }
+  for (const v of raws) if (!Object.hasOwn(names, v)) {
+    const ns = v.match(/\d+(\.\d+)?/g), n = ns ? ns.join('~') + '단계' : /[가-힣]/.test(v) ? normStep(v) : '';
+    names[v] = taken.has(n) ? '' : n; taken.add(n);
+  }
+  return names;
+}
+function renderImSteps() {
+  const box = $('#imSteps');
+  if (box) {
+    const cnt = {}; for (const it of imp.items) { const v = rawStep(it); if (v) cnt[v] = (cnt[v] || 0) + 1; }
+    const raws = Object.keys(cnt).sort(bySteps);
+    imp.names = raws.length > MAX_STEPS ? {} : suggestSteps(raws);
+    box.innerHTML = !imp.col ? '' : raws.length > MAX_STEPS ? `<p class="note warn">이 칸에는 서로 다른 값이 ${raws.length}개나 있어서 단계로 읽지 않아요. 다른 칸을 골라 주세요.</p>`
+      : !raws.length ? '<p class="note">이 칸은 모두 비어 있어요.</p>'
+        : `<div class="stepbox"><b>단계 이름을 정해 주세요</b>
+      <p class="note">왼쪽은 파일에 적힌 값, 오른쪽은 앱에 저장할 이름이에요. 왼쪽 값은 책에 저장하지 않아요. 비워 두면 단계 없이 넣어요.</p>
+      <ul>${raws.map(v => `<li><label><span>${esc(v)} <small>${cnt[v]}권</small></span><input class="imname" data-v="${esc(v)}" maxlength="20" value="${esc(imp.names[v])}" placeholder="비어 있음" autocomplete="off"></label></li>`).join('')}</ul>
+      <label class="check"><input type="checkbox" id="imOver">이미 단계가 있는 책도 이 파일대로 바꾸기</label></div>`;
+  }
   updateImport();
 }
 function importLang(it, mode) { return mode === 'auto' ? (it.lang || detectLang(it.title)) : mode; }
@@ -2128,25 +2197,31 @@ function updateImport() {
   if (!imp || !$('#imLang')) return;
   const mode = $('#imLang').value;
   $$('.imlist .lt').forEach(e => { const l = importLang(imp.items[+e.dataset.i], mode); e.textContent = l === 'en' ? '영어' : '한글'; e.className = 'lt tag ' + l; });
+  $$('.imlist .ist').forEach(e => { e.textContent = importStep(imp.items[+e.dataset.i]); });
   $('#imCount').textContent = `${$$('.imlist input:checked').length}권 선택`;
 }
 function doImport() {
-  const mode = $('#imLang').value; let add = 0, skip = 0; const langs = { ko: 0, en: 0 };
+  $$('.imname').forEach(i => { imp.names[i.dataset.v] = normStep(i.value); });
+  if (Object.keys(imp.names).length) LS.set('bf-steps', { ...LS.get('bf-steps', {}), ...imp.names }); // 이 폰에만 기억
+  const over = !!$('#imOver')?.checked;
+  const mode = $('#imLang').value; let add = 0, skip = 0, stepped = 0; const langs = { ko: 0, en: 0 };
   for (const cb of $$('.imlist input:checked')) {
-    const it = imp.items[+cb.dataset.i]; const lang = importLang(it, mode);
+    const it = imp.items[+cb.dataset.i]; const lang = importLang(it, mode), step = importStep(it) || null;
     const ex = findLoose({ ...it, lang });
     if (ex) {
-      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio) };
-      if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'lex', 'audio'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
+      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && step) || ex.step || step };
+      if (upd.step !== (ex.step || null)) stepped++;
+      if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'lex', 'audio', 'step'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
       store.put('books', { ...upd, owned: true });
     }
-    else store.put('books', { id: it.isbn || 'm-' + uid(), isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: it.pages || null, ar: lang === 'en' ? it.ar ?? null : null, lex: lang === 'en' ? it.lex ?? null : null, audio: lang === 'en' && !!it.audio, cover: '', lang, owned: true, createdAt: Date.now() });
+    else store.put('books', { id: it.isbn || 'm-' + uid(), isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: it.pages || null, ar: lang === 'en' ? it.ar ?? null : null, lex: lang === 'en' ? it.lex ?? null : null, audio: lang === 'en' && !!it.audio, cover: '', lang, step, owned: true, createdAt: Date.now() });
+    if (!ex && step) stepped++;
     add++; langs[lang]++;
   }
   imp = null; closeSheet();
   state.lib.lang = langs.en > langs.ko ? 'en' : (langs.ko ? 'ko' : state.lib.lang);
   render();
-  toast(`${add}권을 책장에 넣었어요${skip ? ` (이미 있던 ${skip}권 제외)` : ''}`);
+  toast(`${add}권을 책장에 넣었어요${skip ? ` (이미 있던 ${skip}권 제외)` : ''}${stepped ? ` · ${stepped}권에 단계를 적었어요` : ''}`);
 }
 
 function pasteSheet() {
@@ -2572,7 +2647,7 @@ document.addEventListener('click', async e => {
     }
     // 책장
     case 'libTab': state.lib.tab = btn.dataset.v; render(); break;
-    case 'libLang': state.lib.lang = btn.dataset.v; state.lib.limit = 100; render(); break;
+    case 'libLang': state.lib.lang = btn.dataset.v; state.lib.step = 'all'; state.lib.limit = 100; render(); break;
     case 'libFilter': state.lib.filter = btn.dataset.v; renderLibrary(); break;
     case 'libMore': state.lib.limit += 100; renderShelfList(); break;
     case 'shelfScan': openScanner('shelf'); break;
@@ -2782,7 +2857,7 @@ function onSubmit(f) {
     if (rawIsbn && !isbn) { toast('ISBN 번호를 확인해 주세요 (13자리)'); return; }
     const lang = radioVal('nbLang') || detectLang(title);
     const owned = $('#nbOwned').checked;
-    const fields = { title, authors: $('#nbAuthors').value.trim(), publisher: $('#nbPub').value.trim(), pages: num($('#nbTotal').value), cover: $('#nbCover').value, lang, owned, needsInfo: false,
+    const fields = { title, authors: $('#nbAuthors').value.trim(), publisher: $('#nbPub').value.trim(), pages: num($('#nbTotal').value), cover: $('#nbCover').value, lang, owned, needsInfo: false, step: normStep($('#nbStep').value) || null,
       ar: lang === 'en' ? normAR($('#nbAr').value) : null, audio: lang === 'en' && $('#nbAudio').checked };
     const lexIn = $('#nbLex').value.trim();
     if (lang === 'en' && lexIn && normLex(lexIn) == null) { toast('렉사일은 470L이나 BR100L처럼 적어 주세요'); $('#nbLex').focus(); return; }
@@ -2800,7 +2875,7 @@ function onSubmit(f) {
     let id;
     if (ex) {
       id = ex.id;
-      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: fields.lex ?? ex.lex ?? null, audio: !!(ex.audio || fields.audio), owned: ex.owned || owned });
+      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: fields.lex ?? ex.lex ?? null, audio: !!(ex.audio || fields.audio), step: ex.step || fields.step, owned: ex.owned || owned });
     } else {
       id = isbn || 'm-' + uid();
       store.put('books', { id, isbn: isbn || '', ...fields, pubdate: $('#nbCoverBox')?.dataset.pub || '', createdAt: Date.now() });
@@ -2918,6 +2993,8 @@ document.addEventListener('change', async e => {
   if (t.name === 'erKind') { const l = document.querySelector('[data-for="erStatus-reading"]'); if (l) l.textContent = t.value === 'listen' ? '듣는 중' : '읽는 중'; }
   if (t.name === 'wfSel') wfPick(t.value);
   if (t.id === 'libAudio') { state.lib.audio = t.value; state.lib.limit = 100; renderShelfList(); }
+  if (t.id === 'libStep') { state.lib.step = t.value; state.lib.limit = 100; renderShelfList(); }
+  if (t.id === 'libSort') { state.lib.sort = t.value; LS.set('bf-libsort', t.value); state.lib.limit = 100; renderShelfList(); }
   if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
   if (t.id === 'nbRec') $('#recFields').hidden = !t.checked;
   if (t.name === 'chUnit') syncChForm();
@@ -2928,6 +3005,8 @@ document.addEventListener('change', async e => {
     if (part === 'Type' && type === 'video' && !min) setRadio(pfx + 'Metric', 'minutes');
     if (part === 'Metric' && !min && type === 'video') setRadio(pfx + 'Type', 'all');
   }
+  if (t.id === 'imCol') { imp.col = t.value; renderImSteps(); }
+  if (t.classList?.contains('imname')) { t.value = imp.names[t.dataset.v] = normStep(t.value); updateImport(); }
   if (t.id === 'imLang' || t.closest?.('.imlist')) updateImport();
   if (t.id === 'photoIn') { const file = t.files[0]; t.value = ''; if (file) decodePhoto(file); }
   if (t.id === 'shelfFile') { const file = t.files[0]; t.value = ''; if (file) importBooks(file); }
