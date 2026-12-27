@@ -583,3 +583,14 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .pchecks .note{flex-basis:100%;margin:2px 0 0}
 .chleft{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:15px}
 .chleft span:nth-child(2){flex:1;min-width:0}
+
+/* ===== v4.13 고친 엑셀 다시 불러오기 ===== */
+.stepbox>.check{margin-top:0}
+.stepbox summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+.stepbox summary::after{content:'펼치기';margin-left:auto;padding-left:10px;color:var(--blue);font-size:14px;flex:none}
+.stepbox[open] summary::after{content:'접기'}
+.stepbox .imtools button{background:var(--bg)}
+.stepbox .imsub li{border-top:1px solid var(--line)}
+.stepbox .imsub label{display:flex;align-items:center;gap:10px;margin:0;padding:8px 0;font-weight:400;font-size:15px;cursor:pointer}
+.stepbox .imsub input{width:20px;height:20px;min-height:0;flex:none;accent-color:var(--red)}
+.stepbox .imsub span{flex:1;min-width:0;display:flex;flex-direction:column}

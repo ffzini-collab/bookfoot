@@ -115,8 +115,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.12';
-const BUILD = 'bookfoot-v16'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.13';
+const BUILD = 'bookfoot-v17'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -2123,7 +2123,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
   for (const r of body) {
     const nonEmpty = r.filter(Boolean); if (!nonEmpty.length) continue;
     if (hi >= 0 ? nonEmpty.join('|') === rows[hi].filter(Boolean).join('|') : score(r) > 1) continue; // 쪽마다 되풀이되는 머리글
-    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, step = '', series = '', cols = null;
+    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, noAudio = false, step = '', series = '', cols = null;
     if (hi >= 0 && !loose) {
       title = r[map.title] || ''; authors = map.author != null ? r[map.author] : ''; publisher = map.publisher != null ? r[map.publisher] : '';
       if (map.isbn != null) isbn = toIsbn13(r[map.isbn]) || '';
@@ -2131,7 +2131,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
       if (map.lang != null) lang = cellLang(r[map.lang]) || lang;
       if (map.ar != null) ar = normAR(r[map.ar]);
       if (map.lex != null) lex = normLex(r[map.lex]);
-      if (map.audio != null) audio = yes(r[map.audio]);
+      if (map.audio != null) { audio = yes(r[map.audio]); noAudio = !audio && !!r[map.audio]; } // 빈칸은 '없음'이 아니라 '안 적음'
       if (map.series != null) series = normSeries(r[map.series]);
       if (stepAt >= 0) step = r[stepAt] || '';
       cols = Object.fromEntries(rest.filter(j => j !== stepAt).map(j => [rows[hi][j], r[j] || '']));
@@ -2145,7 +2145,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
     if (!isbn) isbn = findIsbnIn(r);
     title = title.replace(/^\s*\d+[.)]\s+/, '').trim();
     if (isJunk(title) || title.length > 150) continue;
-    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, step, series, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
+    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, noAudio, step, series, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
   }
   return out;
 }
@@ -2213,19 +2213,19 @@ async function importBooks(file) {
     else if (name.endsWith('.txt')) items = parseText(await file.text());
     else items = await parseSheet(file);
   } catch (e) { console.error(e); toast('파일을 읽지 못했어요. 인터넷 연결과 파일 형식을 확인해 주세요.'); return; }
-  previewImport(items, name.endsWith('.pdf'));
+  previewImport(items, name.endsWith('.pdf') ? 'pdf' : name.endsWith('.txt') ? 'text' : 'sheet');
 }
 
-function previewImport(items, fromPdf = false) {
+function previewImport(items, from = 'text') {
   const seen = new Set();
   items = items.filter(i => { const k = i.isbn || [norm(i.title), norm(i.authors), norm(i.publisher)].join('|'); if (!norm(i.title) || seen.has(k)) return false; seen.add(k); return true; });
   if (!items.length) { toast('책 제목을 찾지 못했어요'); return; }
   const heads = [...new Set(items.map(i => i.stepHead).filter(Boolean))], cols = [...new Set(items.flatMap(i => Object.keys(i.cols || {})))];
-  imp = { items, col: heads.length ? AUTO_COL : '', names: {} };
+  imp = { items, col: heads.length ? AUTO_COL : '', names: {}, from, over: false, keep: new Set(), drop: new Set() };
   const hasLang = items.some(i => i.lang);
   const def = hasLang ? 'auto' : state.lib.lang;
   openSheet(`<h2>책 ${items.length}권을 찾았어요</h2>
-    <p class="note">넣지 않을 줄은 체크를 끄세요.${fromPdf ? ' PDF는 표 모양에 따라 제목·저자가 섞일 수 있어요. 넣은 뒤 책을 눌러 고칠 수 있어요.' : ''} 제목·저자·출판사가 같은 책은 건너뛰고, 제목만 같고 저자나 출판사가 다르면 다른 책으로 넣어요.</p>
+    <p class="note">넣지 않을 줄은 체크를 끄세요.${from === 'pdf' ? ' PDF는 표 모양에 따라 제목·저자가 섞일 수 있어요. 넣은 뒤 책을 눌러 고칠 수 있어요.' : ''} 제목·저자·출판사가 같은 책은 건너뛰고, 제목만 같고 저자나 출판사가 다르면 다른 책으로 넣어요.</p>
     <label for="imLang">어느 책장에 넣을까요?</label>
     <select id="imLang">
       <option value="ko"${def === 'ko' ? ' selected' : ''}>모두 한글책</option>
@@ -2238,6 +2238,7 @@ function previewImport(items, fromPdf = false) {
       ${cols.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
     </select>
     <div id="imSteps"></div>` : ''}
+    <div id="imDiff"></div>
     <div class="imtools"><span id="imCount"></span><button type="button" data-act="imAll" data-v="1">모두 선택</button><button type="button" data-act="imAll" data-v="0">모두 해제</button></div>
     <ul class="imlist">${items.map((it, i) => `<li><label><input type="checkbox" data-i="${i}" checked>
       <span><b>${esc(it.title)}</b><small>${esc([it.series, it.authors, it.publisher, it.pages ? it.pages + '쪽' : '', it.lex != null ? '렉사일 ' + fmtLex(it.lex) : '', it.ar != null ? 'AR ' + it.ar : '', it.audio ? '음원 있음' : '', it.isbn].filter(Boolean).join(' · '))}</small><small class="ist" data-i="${i}"></small></span>
@@ -2275,6 +2276,82 @@ function renderImSteps() {
       <ul>${raws.map(v => `<li><label><span>${esc(v)} <small>${cnt[v]}권</small></span><input class="imname" data-v="${esc(v)}" maxlength="20" value="${esc(imp.names[v])}" placeholder="비어 있음" autocomplete="off"></label></li>`).join('')}</ul>
       <label class="check"><input type="checkbox" id="imOver">이미 단계가 있는 책도 이 파일대로 바꾸기</label></div>`;
   }
+  renderImDiff();
+}
+
+/* 이미 있는 책과 견주기: 파일의 줄마다 앱의 어느 책인지 한 번에 정함.
+   first: 그 책과 짝지어진 첫 줄, sure: 내용을 바꿔도 되는 짝(ISBN이 서로 다르면 다른 판일 수 있어 바꾸지 않음) */
+const isbnDiff = (a, b) => !!(a.isbn && b.isbn && a.isbn !== b.isbn);
+function matchImport(mode, over) {
+  const byIsbn = new Map(), byTitle = new Map(), used = new Set(), hits = new Map();
+  for (const b of state.books.values()) {
+    if (b.isbn) byIsbn.set(b.isbn, b);
+    const k = norm(b.title); byTitle.has(k) ? byTitle.get(k).push(b) : byTitle.set(k, [b]);
+  }
+  const link = (i, b, how) => { hits.set(i, { id: b.id, how, first: !used.has(b.id), sure: !used.has(b.id) && !isbnDiff(b, imp.items[i]) }); used.add(b.id); };
+  const same = it => (byTitle.get(norm(it.title)) || []).filter(b => bookLang(b) === importLang(it, mode));
+  const each = f => imp.items.forEach((it, i) => { if (!hits.has(i)) f(it, i); });
+  each((it, i) => { const b = it.isbn && (state.books.get(it.isbn) || byIsbn.get(it.isbn)); if (b) link(i, b, 'isbn'); });
+  for (const test of [exactSame, looseSame]) each((it, i) => {
+    const rank = b => (used.has(b.id) ? 4 : 0) + (isbnDiff(b, it) ? 2 : 0) + (b.owned ? 0 : 1);
+    const b = same(it).filter(b => test(b, it.authors, it.publisher)).sort((a, b) => rank(a) - rank(b))[0];
+    if (b) link(i, b, 'text');
+  });
+  // 엑셀대로 바꿀 때만: 제목이 같은 책이 양쪽에 딱 한 권씩 남았으면 저자나 출판사를 고친 같은 책으로 봄
+  if (over) {
+    const left = {}; each(it => { const k = importLang(it, mode) + norm(it.title); left[k] = (left[k] || 0) + 1; });
+    each((it, i) => {
+      const bs = same(it).filter(b => b.owned && !used.has(b.id));
+      if (bs.length !== 1 || left[importLang(it, mode) + norm(it.title)] !== 1) return;
+      const b = bs[0], differ = k => b[k] && it[k] && norm(b[k]) !== norm(it[k]);
+      if (!isbnDiff(b, it) && !(differ('authors') && differ('publisher'))) link(i, b, 'title');
+    });
+  }
+  return { hits, used };
+}
+// 앱에 적힌 값과 파일의 값이 다른 칸. 앱에서 비어 있는 칸은 원래 채워지고, 파일에서 비어 있는 칸은 그대로 두므로 빼고 봄
+function importDiff(b, it, how) {
+  const out = [], en = bookLang(b) === 'en', put = (k, name, a, v, f = x => x) => { if (v != null && v !== '' && a != null && a !== '' && a !== v) out.push({ k, v, text: `${name} ${f(a)} → ${f(v)}` }); };
+  if (how === 'isbn') put('title', '제목', b.title, it.title);
+  put('authors', '저자', b.authors, it.authors); put('publisher', '출판사', b.publisher, it.publisher);
+  put('series', '시리즈', b.series, it.series); put('pages', '쪽수', b.pages, it.pages, x => x + '쪽');
+  if (en) {
+    put('lex', '렉사일', b.lex, it.lex, fmtLex); if (!b.arEst) put('ar', 'AR', b.ar, it.ar);
+    if (b.audio && it.noAudio) out.push({ k: 'audio', v: false, text: '음원 있음 → 없음' });
+  }
+  return out;
+}
+function renderImDiff() {
+  const box = $('#imDiff'); if (!box) return;
+  const mode = $('#imLang').value, opened = !!$('#imGone')?.open;
+  const wide = matchImport(mode, true), diffs = [];
+  wide.hits.forEach((h, i) => { if (!h.sure) return; const d = importDiff(state.books.get(h.id), imp.items[i], h.how); if (d.length) diffs.push([i, h.id, d]); });
+  if (!diffs.length) imp.over = false;
+  imp.plan = imp.over ? wide : matchImport(mode, false);
+  imp.diffs = new Map(diffs.map(([i, , d]) => [i, d]));
+  // 파일에 없는 책: 파일에 들어 있는 언어의 책장만 봄. 불러오기가 읽지 못하는 제목(숫자뿐인 제목 등)은 있는지 알 수 없어 뺌
+  let gone = [];
+  if (imp.from === 'sheet') {
+    const langs = new Set(imp.items.map(it => importLang(it, mode))), byTitle = new Map();
+    for (const it of imp.items) { const k = norm(it.title); byTitle.has(k) ? byTitle.get(k).push(it) : byTitle.set(k, [it]); }
+    gone = [...state.books.values()].filter(b => b.owned && langs.has(bookLang(b)) && !imp.plan.used.has(b.id) && !isJunk(b.title) && b.title.length <= 150
+      && !(byTitle.get(norm(b.title)) || []).some(it => looseSame(b, it.authors, it.publisher) && !isbnDiff(b, it)))
+      .sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+  }
+  const ids = new Set(gone.map(b => b.id)); imp.drop.forEach(id => { if (!ids.has(id)) imp.drop.delete(id); });
+  const nRead = {}; if (gone.length) for (const r of state.reads.values()) nRead[r.bookId] = (nRead[r.bookId] || 0) + 1;
+  const had = imp.plan.hits.size;
+  box.innerHTML = `${had ? `<p class="note"><b>새 책 ${imp.items.length - had}권 · 이미 있는 책 ${had}권</b></p>` : ''}
+    ${diffs.length ? `<div class="stepbox"><label class="check"><input type="checkbox" id="imFields"${imp.over ? ' checked' : ''}><span>저자·쪽수·시리즈 등도 이 파일대로 바꾸기 (${diffs.length}권)</span></label>
+      <p class="note">앱과 파일에 다르게 적힌 책이에요. 앱에서 직접 고친 내용도 파일 내용으로 바뀌어요. 파일의 빈칸은 앱 내용을 지우지 않아요.</p>
+      ${imp.over ? `<ul class="imsub">${diffs.map(([i, id, d]) => `<li><label><input type="checkbox" class="imkeep" data-i="${i}"${imp.keep.has(i) ? '' : ' checked'}>
+        <span><b>${esc(state.books.get(id).title)}</b>${d.map(x => `<small>${esc(x.text)}</small>`).join('')}</span></label></li>`).join('')}</ul>
+      <p class="note">앱 내용을 그대로 둘 책은 체크를 끄세요.</p>` : ''}</div>` : ''}
+    ${gone.length ? `<details class="stepbox" id="imGone"${opened ? ' open' : ''}><summary>책장에 있는데 파일에는 없는 책 ${gone.length}권</summary>
+      <p class="note">고른 책만 책장에서 빠지고, 읽은 기록은 남아요. 바코드로 넣은 책처럼 원래 파일에 없던 책도 보여요. 이 파일이 책장 전체 목록이 아니면 고르지 마세요.</p>
+      ${['ko', 'en'].map(l => { const bs = gone.filter(b => bookLang(b) === l); return !bs.length ? '' : `<div class="imtools"><span>${LANG_LABEL[l]} ${bs.length}권</span><button type="button" data-act="imGoneAll" data-l="${l}" data-v="1">모두 선택</button><button type="button" data-act="imGoneAll" data-l="${l}" data-v="0">모두 해제</button></div>
+      <ul class="imsub">${bs.map(b => `<li><label><input type="checkbox" class="imdrop" data-id="${esc(b.id)}" data-l="${l}"${imp.drop.has(b.id) ? ' checked' : ''}>
+        <span><b>${esc(b.title)}</b><small>${esc([b.series, b.authors, b.publisher, b.step, nRead[b.id] ? `읽은 기록 ${nRead[b.id]}건` : ''].filter(Boolean).join(' · '))}</small></span></label></li>`).join('')}</ul>`; }).join('')}</details>` : ''}`;
   updateImport();
 }
 function importLang(it, mode) { return mode === 'auto' ? (it.lang || detectLang(it.title)) : mode; }
@@ -2283,30 +2360,42 @@ function updateImport() {
   const mode = $('#imLang').value;
   $$('.imlist .lt').forEach(e => { const l = importLang(imp.items[+e.dataset.i], mode); e.textContent = l === 'en' ? '영어' : '한글'; e.className = 'lt tag ' + l; });
   $$('.imlist .ist').forEach(e => { e.textContent = importStep(imp.items[+e.dataset.i]); });
-  $('#imCount').textContent = `${$$('.imlist input:checked').length}권 선택`;
+  $('#imCount').textContent = `넣을 책 ${$$('.imlist input:checked').length}권`;
+  const n = imp.drop.size; $('[data-act=imDo]').textContent = n ? `넣고 ${n}권 빼기` : '책장에 넣기';
 }
 function doImport() {
+  const drop = [...imp.drop].map(id => state.books.get(id)).filter(b => b?.owned);
+  if (drop.length && !confirm(`고른 ${drop.length}권을 책장에서 뺄까요? 읽은 기록은 그대로 남아요.`)) return;
   $$('.imname').forEach(i => { imp.names[i.dataset.v] = normStep(i.value); });
   if (Object.keys(imp.names).length) LS.set('bf-steps', { ...LS.get('bf-steps', {}), ...imp.names }); // 이 폰에만 기억
   const over = !!$('#imOver')?.checked;
-  const mode = $('#imLang').value; let add = 0, skip = 0, stepped = 0; const langs = { ko: 0, en: 0 };
+  const mode = $('#imLang').value; let add = 0, skip = 0, stepped = 0, changed = 0; const langs = { ko: 0, en: 0 };
   for (const cb of $$('.imlist input:checked')) {
-    const it = imp.items[+cb.dataset.i]; const lang = importLang(it, mode), step = importStep(it) || null;
-    const ex = findLoose({ ...it, lang });
+    const i = +cb.dataset.i, it = imp.items[i]; const lang = importLang(it, mode), step = importStep(it) || null;
+    const hit = imp.plan.hits.get(i), ex = state.books.get(hit?.id) || findLoose({ ...it, lang }); // 뒤쪽은 방금 넣은 책과 겹치는 줄
     if (ex) {
-      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && step) || ex.step || step, series: ex.series || it.series || null };
+      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && hit?.first && step) || ex.step || step, series: ex.series || it.series || null };
+      if (hit?.sure && !ex.isbn && it.isbn) upd.isbn = it.isbn;
+      const diff = imp.over && hit?.sure && !imp.keep.has(i) && imp.diffs.get(i);
+      if (diff) {
+        for (const d of diff) upd[d.k] = d.v;
+        if (upd.arEst && diff.some(d => d.k === 'lex')) { upd.ar = lexToAR(upd.lex); upd.arEst = upd.ar != null; } // 추정 AR은 새 렉사일로 다시 계산
+        changed++;
+      }
       if (upd.step !== (ex.step || null)) stepped++;
-      if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'lex', 'audio', 'step', 'series'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
+      if (ex.owned) { skip++; if (['title', 'isbn', 'authors', 'publisher', 'pages', 'ar', 'lex', 'audio', 'step', 'series'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
       store.put('books', { ...upd, owned: true });
     }
     else store.put('books', { id: it.isbn || 'm-' + uid(), isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: it.pages || null, ar: lang === 'en' ? it.ar ?? null : null, lex: lang === 'en' ? it.lex ?? null : null, audio: lang === 'en' && !!it.audio, cover: '', lang, step, series: it.series || null, owned: true, createdAt: Date.now() });
     if (!ex && step) stepped++;
     add++; langs[lang]++;
   }
+  for (const b of drop) store.put('books', { ...state.books.get(b.id), owned: false });
   imp = null; closeSheet();
   state.lib.lang = langs.en > langs.ko ? 'en' : (langs.ko ? 'ko' : state.lib.lang);
   render();
-  toast(`${add}권을 책장에 넣었어요${skip ? ` (이미 있던 ${skip}권 제외)` : ''}${stepped ? ` · ${stepped}권에 단계를 적었어요` : ''}`);
+  toast([add || !(changed || drop.length || stepped) ? `${add}권을 책장에 넣었어요${skip ? ` (이미 있던 ${skip}권 제외)` : ''}` : '', changed ? `${changed}권의 내용을 파일대로 바꿨어요` : '',
+    stepped ? `${stepped}권에 단계를 적었어요` : '', drop.length ? `${drop.length}권을 책장에서 뺐어요` : ''].filter(Boolean).join(' · '));
 }
 
 function pasteSheet() {
@@ -2745,6 +2834,7 @@ document.addEventListener('click', async e => {
       previewImport(items); break;
     }
     case 'imAll': $$('.imlist input').forEach(c => c.checked = btn.dataset.v === '1'); updateImport(); break;
+    case 'imGoneAll': $$(`.imdrop[data-l=${btn.dataset.l}]`).forEach(c => { c.checked = btn.dataset.v === '1'; imp.drop[c.checked ? 'add' : 'delete'](c.dataset.id); }); updateImport(); break;
     case 'imDo': doImport(); break;
     // 빌릴 책
     case 'wishAdd': openWish(); setTimeout(() => $('#wfTitle')?.focus(), 50); break;
@@ -3103,7 +3193,11 @@ document.addEventListener('change', async e => {
   }
   if (t.id === 'imCol') { imp.col = t.value; renderImSteps(); }
   if (t.classList?.contains('imname')) { t.value = imp.names[t.dataset.v] = normStep(t.value); updateImport(); }
-  if (t.id === 'imLang' || t.closest?.('.imlist')) updateImport();
+  if (t.id === 'imLang') renderImDiff();
+  if (t.closest?.('.imlist')) updateImport();
+  if (t.id === 'imFields') { imp.over = t.checked; renderImDiff(); }
+  if (t.classList?.contains('imkeep')) imp.keep[t.checked ? 'delete' : 'add'](+t.dataset.i);
+  if (t.classList?.contains('imdrop')) { imp.drop[t.checked ? 'add' : 'delete'](t.dataset.id); updateImport(); }
   if (t.id === 'photoIn') { const file = t.files[0]; t.value = ''; if (file) decodePhoto(file); }
   if (t.id === 'shelfFile') { const file = t.files[0]; t.value = ''; if (file) importBooks(file); }
   if (t.id === 'importFile') {
