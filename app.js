@@ -122,8 +122,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.15';
-const BUILD = 'bookfoot-v19'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.16';
+const BUILD = 'bookfoot-v20'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -499,7 +499,7 @@ function chips(act, list, sel) {
 const typeChips = (act, sel) => chips(act, [['all', '전체'], ...TYPE_ORDER.map(k => [k, TYPES[k].label, TYPES[k].color])], sel);
 const takePreset = () => { const d = state.presetDate || today(); state.presetDate = null; return d; };
 function recLabel(r) {
-  if (isVideo(r)) return fmtMin(r.minutes);
+  if (isVideo(r)) return minutesOf(r) ? fmtMin(r.minutes) : '시간 모름';
   const verbIng = kindOf(r) === 'listen' ? '듣는 중' : '읽는 중';
   const range = r.fromPage && r.toPage ? `${r.fromPage}~${r.toPage}쪽` : '';
   const min = minutesOf(r) ? ' · ' + fmtMin(r.minutes) : '';
@@ -559,7 +559,7 @@ function renderHome() {
     <div class="addrow">
       <button class="addline" data-act="manual">＋ 책 직접 기록</button>
       <button class="addline vd" data-act="videoAdd">＋ 영어영상 기록</button>
-      <button class="addline all" data-act="rdOpen">＋ 그동안 읽은 책 엑셀로 넣기</button>
+      <button class="addline all" data-act="rdOpen">＋ 그동안 읽은 책·영상 엑셀로 넣기</button>
     </div>
     <div class="tools">
       <input id="q" type="search" placeholder="제목, 저자, 출판사, ISBN 검색" value="${esc(state.query)}" autocomplete="off">
@@ -578,7 +578,7 @@ function recRow(r, ord = {}) {
   if (isVideo(r)) {
     return `<li><button class="row" data-act="video" data-id="${esc(r.id)}"><div class="cv vdcv" aria-hidden="true"><i></i></div>
       <span class="meta"><b>${esc(r.title || '영어영상')}</b>
-      <small><span class="tag vd">영어영상</span><span class="st done">${esc(fmtMin(r.minutes))}</span>${starsMini(r.rating)}</small>
+      <small><span class="tag vd">영어영상</span>${stepTag(r)}<span class="st done">${esc(recLabel(r))}</span>${starsMini(r.rating)}</small>
       ${r.note ? `<small>${esc(r.note)}</small>` : ''}</span></button></li>`;
   }
   const b = state.books.get(r.bookId); const ty = typeOf(r);
@@ -679,12 +679,14 @@ function videoForm(r) {
     <label>제목 (선택)<input id="vfTitle" list="vfTitles" maxlength="100" value="${esc(r.title || '')}" placeholder="예: Peppa Pig, Octonauts" autocomplete="off"></label>
     <datalist id="vfTitles">${titles.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <div class="two">
-      <label>날짜<input type="date" id="vfDate" value="${esc(r.date || takePreset())}" max="${today()}"></label>
+      <label>날짜<input type="date" id="vfDate" value="${esc(r.date === NODATE ? '' : r.date || takePreset())}" max="${today()}"></label>
       <label>누가<select id="vfWho">${profileOptions(r.profileId || state.current)}</select></label>
     </div>
+    ${r.date === NODATE ? '<p class="note">본 날짜를 모르는 기록이에요. 날짜를 비워 두면 그대로 있어요.</p>' : ''}
     <label>시청 시간</label>
     ${durHtml('vf', r.minutes)}
     <label>별점 (선택)</label>${starInput('vfRate', r.rating)}
+    <label>우리집 단계 (선택)<input id="vfStep" maxlength="20" value="${esc(r.step || '')}" placeholder="예: 1단계" autocomplete="off"></label>
     <label>메모 (선택)<input id="vfNote" maxlength="100" value="${esc(r.note || '')}" placeholder="예: 넷플릭스 시즌2 3화, 자막 없이"></label>
     <div class="btns">${isNew ? '' : `<button type="button" class="danger" data-act="delRead" data-id="${esc(r.id)}">삭제</button>`}
       <button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
@@ -695,7 +697,7 @@ function durHtml(pfx, minutes) {
   const t = +minutes || 0;
   return `<div class="dur"><input id="${pfx}H" type="number" inputmode="numeric" min="0" max="24" value="${Math.floor(t / 60) || ''}" placeholder="0" aria-label="시간"><span>시간</span>
       <input id="${pfx}M" type="number" inputmode="numeric" min="0" max="600" value="${t ? t % 60 : ''}" placeholder="0" aria-label="분"><span>분</span><b id="${pfx}DurSum"></b></div>
-    <div class="chips quick">${[[10, '+10분'], [20, '+20분'], [30, '+30분'], [60, '+1시간']].map(([n, l]) => `<button type="button" data-act="durAdd" data-p="${pfx}" data-m="${n}">${l}</button>`).join('')}
+    <div class="chips quick">${[[1, '+1분'], [5, '+5분'], [10, '+10분'], [30, '+30분'], [60, '+1시간']].map(([n, l]) => `<button type="button" data-act="durAdd" data-p="${pfx}" data-m="${n}">${l}</button>`).join('')}
       <button type="button" data-act="durAdd" data-p="${pfx}" data-m="0">지우기</button></div>`;
 }
 function durTotal(pfx) {
@@ -1586,7 +1588,7 @@ const chRewardLine = c => c.reward ? `<div class="chrw">${GIFT}<span>달성 보�
 function achSnap() {
   const out = {};
   for (const p of state.profiles.values()) out[p.id] = {
-    pages: totalOf(p.id, 'pages'), books: totalOf(p.id, 'books'),
+    pages: totalOf(p.id, 'pages'), books: totalOf(p.id, 'books'), minutes: totalOf(p.id, 'minutes'),
     rw: Object.fromEntries(rewardsOf(p).map(rw => [rw.id, rwState(rw, p.id)])),
     ch: Object.fromEntries([...state.challenges.values()].filter(c => c.profileIds.includes(p.id)).map(c => [c.id, chDoneKeys(c, p.id)]))
   };
@@ -2378,7 +2380,7 @@ function parseText(text) {
 async function openBookFile(file, text = false) {
   if (!window.XLSX) await loadScript(LIB.xlsx);
   const buf = await file.arrayBuffer();
-  if (!/\.csv$/i.test(file.name)) return XLSX.read(buf, { type: 'array' });
+  if (!/\.csv$/i.test(file.name)) return XLSX.read(buf, { type: 'array', cellNF: text });
   let s; try { s = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { s = new TextDecoder('euc-kr').decode(buf); }
   return XLSX.read(s, { type: 'string', raw: text });
 }
@@ -2633,23 +2635,26 @@ function pasteSheet() {
   setTimeout(() => $('#pasteText')?.focus(), 50);
 }
 
-/* ---------- 그동안 읽은 책을 엑셀로 넣기 (지난 기록) ----------
+/* ---------- 그동안 읽은 책과 본 영어영상을 엑셀로 넣기 (지난 기록) ----------
    책장 불러오기와 달리 책이 아니라 '읽은 기록'을 만듦. 처음 보는 책은 기록과 함께 등록함(책장에는 고른 때만).
    같은 파일을 다시 넣어도 기록이 두 번 생기지 않게, 이미 있는 완료 기록과 하나씩 짝지어 남는 것만 넣음 */
 const RC = {
-  date: [/(완독|완료|끝|종료|다읽은|읽은).*(일|날|date)|^(end|finish)/i, /^(독서일|날짜|일자|date)/i, /날짜|일자|기간|date/i],
+  date: [/(완독|완료|끝|종료|다읽은|읽은|본|시청).*(일|날|date)|^(end|finish)/i, /^(독서일|날짜|일자|date)/i, /날짜|일자|기간|date/i],
   who: [/^(읽은)?(사람|이|아이|자녀)$|^(이름|성명|독자|누가|누구|가족|학생|프로필|reader|who|name)/i],
   kind: [/^(종류|유형|방법|방식|활동|읽기방법|독서방법|읽기\/듣기|kind|type)/i],
   listen: [/집중듣기|^듣기/],
   done: [/^(읽음|읽었|완독|완료|독서여부|읽은여부|읽기여부|상태|진행)/],
   count: [/횟수|회독|번읽|^몇번|반복|^count/i],
-  min: [/시간|minute|^분$/i],
+  min: [/시간|minute|러닝타임|^분$/i],
+  note: [/^(메모|비고|참고|note|memo)/i],
   rate: [/별점|평점|평가|rating/i],
   own: [/^우리집|^소장|^보유/]
 };
 // 책 제목 앞에 [글자+숫자]로 붙여 둔 단계 표시. '[세트]' 같은 말은 제목의 일부로 봄
-const LEVEL_HEAD = /^\[\s*([a-z]{0,4}\s?-?\d{1,2}(?:[.\-]\d{1,2})?)\s*\]\s*/i;
+// 뒤에 ' - 갈래'가 붙어도 됨: [글자+숫자 - 갈래]
+const LEVEL_HEAD = /^\[\s*([a-z]{0,4}\s?-?\d{1,2}(?:[.\-]\d{1,2})?)\s*(?:[-–—:,\/]\s*([^\]]{1,20}?)\s*)?\]\s*/i;
 const bareTitle = t => String(t || '').replace(LEVEL_HEAD, '') || String(t || '');
+const NOT_MIN = /시작|끝|종료|시각/;
 const NOT_READ_DATE = /시작|구입|구매|산날|대출|빌린|반납|출판|출간|발행|등록|생일|start/i;
 const pickCol = (keys, list, not) => { for (const re of list) { const k = keys.find(k => { const h = k.replace(/\s/g, ''); return h.length <= 16 && re.test(h) && !not?.test(h); }); if (k) return k; } return ''; };
 const realDay = (y, m, d) => { const x = new Date(y, m - 1, d); return x.getFullYear() === y && x.getMonth() === m - 1 && x.getDate() === d ? ymd(x) : null; };
@@ -2679,13 +2684,15 @@ function readDate(v, old1904 = false) {
 }
 // 연도가 없는 날짜. 그해로 하면 아직 오지 않은 날이면 지난해로
 function pastDay(y, [m, d]) { let x = realDay(y, m, d); if (!x || x > today()) x = realDay(y - 1, m, d); return x && x <= today() ? { date: x } : null; }
-function readMin(v) {
-  const s = String(v ?? '').trim(); let m;
-  if ((m = s.match(/^(\d+):(\d\d)/))) return Math.min(1440, +m[1] * 60 + +m[2]);
-  if ((m = s.match(/(\d+(?:\.\d+)?)\s*(?:시간|h)/i))) return Math.min(1440, Math.round(+m[1] * 60) + (+(s.match(/(\d+)\s*(?:분|m)/i)?.[1]) || 0));
-  if (/^0?\.\d+$/.test(s)) return Math.round(+s * 1440); // 엑셀의 시간 서식
-  return Math.min(1440, num(s) || 0);
+// 걸린 시간 → 분. 단위 없이 숫자만 있으면 hour가 true일 때 시간, 아니면 분
+function readMin(v, hour = false) {
+  const s = String(v ?? '').trim(), cap = n => Math.round(n) || 0; let m;
+  if ((m = s.match(/^(\d+):(\d\d)/))) return cap(+m[1] * 60 + +m[2]);
+  if ((m = s.match(/(\d+(?:\.\d+)?)\s*(?:시간|h)/i))) return cap(+m[1] * 60 + (/시간\s*반/.test(s) ? 30 : +(s.match(/(\d+)\s*(?:분|m)/i)?.[1]) || 0));
+  const n = parseFloat(s); return n > 0 ? cap(hour && !/분|m/i.test(s) ? n * 60 : n) : 0;
 }
+// 방법·구분 칸의 말 → 'read' | 'listen' | 'video' | ''(모르는 말)
+const kindText = v => { v = String(v || ''); return /영상|video|dvd|영화/i.test(v) ? 'video' : /읽기|reading/i.test(v) ? 'read' : /집중\s*듣기|^\s*듣기|listen/i.test(v) ? 'listen' : ''; };
 // 별점 칸: 숫자, ★, 또는 '재미있다' 같은 말
 const readRate = v => {
   const s = String(v ?? '').trim(), w = s.replace(/\s/g, ''); if (!s) return 0;
@@ -2704,13 +2711,14 @@ function looseReads(rows, lang) {
     for (const c of r.map(c => String(c ?? '').trim()).filter(Boolean)) {
       if (!cols['날짜'] && (/^\d{5}(\.\d+)?$|\d.*[.\/\-년월~].*\d/.test(c)) && c.length <= 30 && !toIsbn13(c) && !/[a-z]{2}/i.test(c) && readDate(c)) cols['날짜'] = c;
       else if (!cols['이름'] && profileByName(c)) cols['이름'] = c;
+      else if (!cols['시간'] && /^(\d+(\.\d+)?\s*시간(\s*(반|\d+\s*분))?|\d+\s*분)$/.test(c)) cols['시간'] = c;
       else keep.push(c);
     }
     return rowsToItems([keep], lang).map(it => ({ ...it, cols }));
   });
 }
 const isHead = r => { const cs = r.map(c => String(c ?? '').trim()); return cs.filter(Boolean).length > 1 && cs.some(c => H.title.test(c) && c.length <= 12); };
-function rowsToReads(rows, sheet = '', old1904 = false) {
+function rowsToReads(rows, sheet = '', old1904 = false, name = '') {
   rows = rows.map(r => r.map(c => String(c ?? '').trim()));
   const lang = /영어|영문|english|eng/i.test(sheet) ? 'en' : /한글|국내|국문|korean/i.test(sheet) ? 'ko' : null;
   let top = rows.slice(0, 15);
@@ -2718,20 +2726,30 @@ function rowsToReads(rows, sheet = '', old1904 = false) {
     const i = top.findIndex(r => r.filter(Boolean).length > 1 && r.some(c => /^(읽은\s*)?(책|도서)$/.test(c)));
     if (i >= 0) rows[i] = rows[i].map(c => /^(읽은\s*)?(책|도서)$/.test(c) ? '제목' : c);
   }
-  const items = rows.slice(0, 15).some(isHead) ? rowsToItems(rows, lang, false, true) : looseReads(rows, lang);
+  if (!rows.slice(0, 15).some(isHead)) { // '영상', '프로그램' 같은 칸 이름
+    const re = /^(본|시청한?)?\s*(영어)?\s*(영상|영화|dvd|프로그램|작품|콘텐츠|컨텐츠|video)\s*(이름|명)?$/i, i = rows.slice(0, 15).findIndex(r => r.filter(Boolean).length > 1 && r.some(c => re.test(c)));
+    if (i >= 0) { const j = rows[i].findIndex(c => re.test(c)); rows[i][j] = '영상 제목'; }
+  }
+  const hi = rows.slice(0, 15).findIndex(isHead), tc = hi < 0 ? -1 : rows[hi].findIndex(c => H.title.test(c) && c.length <= 12);
+  const video = /영상|video|dvd|영화/i.test([sheet, name, rows[hi]?.[tc] || ''].join(' '));
+  if (video && tc >= 0) for (const r of rows.slice(hi + 1)) if (!r[tc] && r.filter(Boolean).length > 1) r[tc] = '영어영상'; // 영상은 제목이 없어도 됨
+  const items = hi >= 0 ? rowsToItems(rows, lang, false, true) : looseReads(rows, lang);
   return items.map(it => {
-    const m = it.title.match(LEVEL_HEAD), bare = m && bareTitle(it.title);
-    return { ...it, ...(m && norm(bare) ? { title: bare, step: it.step || m[1].replace(/\s/g, '') } : {}), cols: it.cols || {}, sheet, old1904 };
+    const m = !(video && /^\[\s*(s|e|ep)\s*\d/i.test(it.title)) && it.title.match(LEVEL_HEAD), bare = m && bareTitle(it.title);
+    if (video && (m || /등급/.test(it.stepHead))) it.step = ''; // 영상의 '등급' 칸은 관람 등급이라 단계로 보지 않음
+    return { ...it, ...(m && norm(bare) ? { title: bare, step: it.step || m[1].replace(/\s/g, ''), genre: m[2] || '' } : {}), cols: it.cols || {}, sheet, old1904, full: it.title, video };
   });
 }
 async function parseReadsFile(file) {
   const wb = await openBookFile(file, true), old = !!wb.Workbook?.WBProps?.date1904;
   return wb.SheetNames.flatMap(sn => {
     const ws = wb.Sheets[sn]; if (!ws['!ref']) return [];
+    // 엑셀의 시간 서식(1:30)은 하루를 1로 센 숫자라 분으로 바꿔 둠
+    for (const k in ws) { const x = ws[k]; if (k[0] !== '!' && x.t === 'n' && /h/i.test(x.z || '') && !/[yd]/i.test(x.z)) { x.v = Math.round(x.v * 1440) + '분'; x.t = 's'; } }
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true }), o = XLSX.utils.decode_range(ws['!ref']).s;
     // 여러 줄을 한 칸으로 합친 날짜·이름은 그 줄들에 모두 적힌 것으로 봄
     for (const { s, e } of ws['!merges'] || []) if (s.c === e.c) for (let r = s.r + 1; r <= e.r; r++) if (rows[r - o.r] && rows[s.r - o.r]) rows[r - o.r][s.c - o.c] = rows[s.r - o.r][s.c - o.c];
-    return rowsToReads(rows, sn, old);
+    return rowsToReads(rows, sn, old, file.name);
   });
 }
 function parseReadsText(text) {
@@ -2742,10 +2760,11 @@ function parseReadsText(text) {
 let ri = null;
 function openReadsImport() {
   const u = LS.get('bf-rimp', null), left = u ? u.reads.filter(id => state.reads.has(id)).length : 0;
-  openSheet(`<h2>그동안 읽은 책 넣기</h2>
-    <p class="note">엑셀에 적어 둔 책을 <b>읽은 기록</b>으로 한꺼번에 넣어요. 넣기 전에 확인하는 화면이 나와요.</p>
+  openSheet(`<h2>그동안 읽은 책·영상 넣기</h2>
+    <p class="note">엑셀에 적어 둔 책이나 영어영상을 <b>기록</b>으로 한꺼번에 넣어요. 넣기 전에 확인하는 화면이 나와요.</p>
     <div class="stepbox"><b>첫 줄에 이런 칸 이름이 있으면 돼요</b>
       <p class="note"><b>제목</b>만 꼭 있으면 되고, 나머지는 있는 것만 적어요.<br>제목 · 저자 · 읽은 날짜 · 읽은 사람 · 구분(한글/영어) · 방법(읽기/집중듣기) · 횟수 · 쪽수 · 시간 · 별점</p>
+      <p class="note"><b>영어영상</b>은 제목 · 본 날짜 · 시간 · 별점 · 메모를 읽어요.</p>
       <button type="button" class="gotlink" data-act="rdSample">빈 엑셀 양식 받기</button></div>
     <div class="btns"><button type="button" class="primary" data-act="rdFile">엑셀 파일 고르기</button></div>
     <input type="file" id="readsFile" accept=".xlsx,.xls,.csv" hidden>
@@ -2760,10 +2779,10 @@ async function readsSample() {
   try { if (!window.XLSX) await loadScript(LIB.xlsx); } catch { toast('인터넷 연결을 확인해 주세요'); return; }
   const who = cur()?.name || '';
   const ws = XLSX.utils.aoa_to_sheet([['제목', '저자', '출판사', '읽은 날짜', '읽은 사람', '구분', '방법', '횟수', '쪽수', '시간', '별점'],
-    ['(예시) 구름빵', '백희나', '한솔수북', '2025-03-02', who, '한글', '읽기', 1, 40, 15, 5], ['(예시) Frog and Toad', 'Arnold Lobel', '', '', who, '영어', '집중듣기', 2, 64, '', '']]);
+    ['(예시) 구름빵', '백희나', '한솔수북', '2025-03-02', who, '한글', '읽기', 1, 40, 15, 5], ['(예시) Frog and Toad', 'Arnold Lobel', '', '', who, '영어', '집중듣기', 2, 64, '', ''], ['(예시) 영어영상 제목', '', '', '2025-03-03', who, '', '영어영상', 1, '', 25, 4]]);
   ws['!cols'] = [26, 16, 14, 13, 11, 8, 10, 7, 7, 7, 7].map(wch => ({ wch }));
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '읽은 책');
-  XLSX.writeFile(wb, '책발자국-읽은책-양식.xlsx');
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '기록');
+  XLSX.writeFile(wb, '책발자국-지난기록-양식.xlsx');
 }
 async function importReadsFile(file) {
   toast('파일을 읽는 중…');
@@ -2774,12 +2793,19 @@ async function importReadsFile(file) {
 const readStep = it => String(it.step || '').trim().replace(/\s+/g, ' ');
 function previewReads(items, name) {
   items = items.filter(it => norm(it.title) && !/^\(예시\)/.test(it.title));
-  if (!items.length) { toast('책 제목을 찾지 못했어요. 첫 줄에 「제목」 칸이 있는지 봐 주세요.'); return; }
+  if (!items.length) { toast('제목을 찾지 못했어요. 첫 줄에 「제목」 칸이 있는지 봐 주세요.'); return; }
   const cols = [...new Set(items.flatMap(it => Object.keys(it.cols)))];
   const byName = cols.filter(profileByName); // 가족 이름이 칸 이름인 표
-  const c = Object.fromEntries(Object.keys(RC).map(k => [k, pickCol(cols.filter(x => !byName.includes(x)), RC[k], k === 'date' ? NOT_READ_DATE : null)]));
+  const c = Object.fromEntries(Object.keys(RC).map(k => [k, pickCol(cols.filter(x => !byName.includes(x)), RC[k], { date: NOT_READ_DATE, min: NOT_MIN }[k])]));
   if (c.done === c.date) c.done = '';
-  ri = { items, name, cols, c, byName, who: state.current, map: {}, undated: 'none', day: today(), year: +today().slice(0, 4), lang: 'auto', kind: 'read', shelf: false, pay: false, off: new Set(), link: {}, open: new Set() };
+  ri = { items, name, cols, c, byName, who: state.current, map: {}, undated: 'none', day: today(), year: +today().slice(0, 4), lang: 'auto', kind: 'read', shelf: false, pay: false, off: new Set(), link: {}, open: new Set(), kinds: {}, vmin: 0 };
+  for (const it of items) for (const v of [c.kind && it.cols[c.kind], ...[it.langRaw, it.sheet].filter(v => /듣/.test(v || ''))]) if (v && !kindText(v)) ri.kinds[v] = /듣/.test(v) ? 'ask' : ''; // 모르는 말은 무엇인지 고르게 함
+  if (Object.keys(ri.kinds).length > 12) ri.kinds = {};
+  ri.what = (items.every(it => it.video) || /영상|video|dvd/i.test(name)) && !items.some(it => ['read', 'listen'].includes(kindText(it.cols[c.kind]))) ? 'video' : 'book';
+  // 시간 칸에 숫자만 있을 때: 5 이하뿐이면 시간, 아니면 분으로 봄
+  const bare = s => String(s ?? '').replace(/\s/g, ''), mv = c.min ? items.map(it => bare(it.cols[c.min])).filter(v => /^\d+(\.\d+)?$/.test(v)).map(Number) : [];
+  ri.min2 = c.min && /시간$/.test(bare(c.min)) ? cols.find(x => bare(x) === '분') || '' : ''; // '시간'과 '분'이 따로 있는 표
+  ri.bareMin = mv.length > 0 && !ri.min2; ri.hour = !!ri.min2 || (ri.bareMin && !/분|min/i.test(c.min) && Math.max(...mv) <= 5);
   const vals = [...new Set(items.map(readStep).filter(Boolean))].sort(bySteps);
   ri.steps = vals.length > MAX_STEPS ? {} : suggestSteps(vals);
   // 새 기록이 위에 있는 파일이면 같은 날 읽은 순서도 맞게 거꾸로 저장
@@ -2799,7 +2825,7 @@ function mapReaders() {
 function indexReads() {
   const isbn = new Map(), title = new Map(), done = new Map();
   for (const b of state.books.values()) { for (const x of isbnsOf(b)) isbn.set(x, b); for (const k of new Set([norm(b.title), norm(bareTitle(b.title))])) title.has(k) ? title.get(k).push(b) : title.set(k, [b]); }
-  for (const r of state.reads.values()) if (isBookDone(r)) { const k = [r.bookId, r.profileId, kindOf(r)].join('|'); done.has(k) ? done.get(k).push(r) : done.set(k, [r]); }
+  for (const r of state.reads.values()) if (isDone(r)) { const k = (isVideo(r) ? ['v:' + norm(r.title), r.profileId, 'video'] : [r.bookId, r.profileId, kindOf(r)]).join('|'); done.has(k) ? done.get(k).push(r) : done.set(k, [r]); }
   ri.idx = { isbn, title, done, seen: new Map() };
 }
 const readLang = it => ri.lang !== 'auto' ? ri.lang : it.lang || (/[a-z]/i.test(it.title) ? detectLang(it.title) : 'ko'); // '1984'처럼 숫자뿐인 제목은 한글책으로
@@ -2822,14 +2848,15 @@ function readBook(it, lang) {
   out.key = key; X.seen.set(key, out); return out;
 }
 function planReads() {
-  const { c } = ri, rows = [], fresh = [], freshBy = new Map(), n = { unread: 0, reading: 0, video: 0, nowho: 0, undated: 0, blank: 0, bad: 0, rough: 0, md: 0 }, badText = new Set(), asks = new Map(), groups = new Map();
+  const { c } = ri, rows = [], fresh = [], freshBy = new Map(), n = { unread: 0, reading: 0, kind: 0, notime: 0, nowho: 0, undated: 0, blank: 0, bad: 0, rough: 0, md: 0 }, badText = new Set(), asks = new Map(), groups = new Map();
   let enNoKind = 0;
   const all = profilesSorted().map(p => p.id);
   ri.items.forEach((it, i) => {
     const cell = k => c[k] ? String(it.cols[c[k]] ?? '').trim() : '';
     if (ri.off.has(i)) return;
-    const kt = [cell('kind'), it.langRaw, it.sheet].find(v => /듣|listen|영상|video|dvd|읽기|reading/i.test(v || '')) || '';
-    if (/영상|video|dvd/i.test(kt)) { n.video++; return; }
+    const said = [cell('kind'), it.langRaw, it.sheet].map(v => kindText(v) || (v && ri.kinds[v]) || '').find(Boolean) || '';
+    if (said === 'ask' || said === 'skip') { n.kind++; return; }
+    const lis = !!cell('listen') && yes(cell('listen')), vid = ri.what === 'video' || said === 'video';
     const done = cell('done'), doneDay = done && readDate(done, it.old1904);
     if (c.done && !doneDay) {
       if (/읽는\s*중|듣는\s*중|진행\s*중|reading/i.test(done)) { n.reading++; return; }
@@ -2856,28 +2883,31 @@ function planReads() {
     const fix = d => { if (!d?.md) return d; n.md++; return pastDay(yr, d.md); };
     day = fix(day); if (raw && !day) { n.bad++; badText.add(raw); }
     const times = Math.min(99, num(cell('count').replace(/[^\d]/g, '')) || 1);
-    const lang = readLang(it), hit = readBook(it, lang);
+    const lang = readLang(it), hit = vid ? {} : readBook(it, lang);
     let b = hit.b || null;
     if (hit.ask) { asks.set(hit.key, { it, hit }); const v = ri.link[hit.key] ?? hit.def; b = v === 'new' ? null : state.books.get(v) || null; }
     let bk = b;
-    if (!b) {
+    if (!vid && !b) {
       const k = lang + norm(it.title), list = freshBy.get(k) || [];
       bk = (it.isbn && freshBy.get(it.isbn)) || list.find(f => !(f.isbn && it.isbn) && looseSame(f, it.authors, it.publisher));
       if (!bk) { fresh.push(bk = { fresh: true, id: '', key: 'n' + fresh.length, isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: null, lang }); freshBy.set(k, [...list, bk]); if (it.isbn) freshBy.set(it.isbn, bk); }
     }
-    const en = (b ? bookLang(b) : lang) === 'en', lis = !!cell('listen') && yes(cell('listen')), known = !!kt || lis;
-    if (en && !known) enNoKind++;
-    const kind = !en ? 'read' : lis || (/듣|listen/i.test(kt) && !/읽|read/i.test(kt)) ? 'listen' : known ? 'read' : ri.kind;
+    const en = (b ? bookLang(b) : lang) === 'en', known = !!said || lis;
+    if (!vid && en && !known) enNoKind++;
+    const kind = vid ? 'video' : !en ? 'read' : lis || said === 'listen' ? 'listen' : known ? 'read' : ri.kind;
+    const title = !vid ? '' : it.full === '영어영상' ? '' : /^\[\s*(s|e|ep)\s*\d/i.test(it.full) ? it.full : it.title; // '[S1]'은 시즌 번호라 그대로 둠
+    const mins = ri.min2 ? readMin(cell('min'), true) + readMin(it.cols[ri.min2]) : readMin(cell('min'), ri.hour);
+    if (vid && !mins) n.notime++;
     for (const w of who) {
       const d = fix(w.day) || day, total = w.times > 1 ? w.times : times;
       if (!d) n.blank++;
       if (d?.rough) n.rough++;
       if (!d && ri.undated === 'skip') { n.undated++; continue; }
       for (let k = 0; k < total; k++) {
-        const real = k === 0 && d ? d.date : null; // 여러 번 읽은 책은 적힌 날짜를 한 번에만 씀
-        const row = { i, bk, pid: w.pid, kind, real, date: real || (ri.undated === 'day' ? ri.day : NODATE), min: k ? 0 : readMin(cell('min')), rate: readRate(cell('rate')), own: c.own ? yes(cell('own')) : false, st: 'new' };
+        const real = (vid || k === 0) && d ? d.date : null; // 여러 번 읽은 책은 적힌 날짜를 한 번에만 씀. 영상은 시간이 모두 더한 값이라 같은 날짜에 나누어 넣음
+        const row = { i, bk, pid: w.pid, kind, real, date: real || (ri.undated === 'day' ? ri.day : NODATE), title, note: vid ? [it.series, it.genre, cell('note')].filter(Boolean).join(' · ').slice(0, 100) : '', min: vid ? (mins ? Math.floor(mins / total) + (k < mins % total ? 1 : 0) : ri.vmin) : k ? 0 : Math.min(1440, mins), rate: readRate(cell('rate')), own: c.own ? yes(cell('own')) : false, st: 'new' };
         rows.push(row);
-        if (!bk.fresh) { const g = [bk.id, w.pid, kind].join('|'); groups.has(g) ? groups.get(g).push(row) : groups.set(g, [row]); }
+        if (vid || !bk.fresh) { const g = [vid ? 'v:' + norm(title) : bk.id, w.pid, kind].join('|'); groups.has(g) ? groups.get(g).push(row) : groups.set(g, [row]); }
       }
     }
   });
@@ -2894,20 +2924,26 @@ function planReads() {
 }
 // 저장할 책과 기록 만들기
 function buildReads(plan) {
-  const books = new Map(), reads = [], fills = [], rates = [], added = [], owned = [], stepped = new Set(), now = Date.now(), N = plan.rows.length;
+  const books = new Map(), reads = [], fills = [], rates = [], added = [], owned = [], stepped = new Set(), now = Date.now(), N = plan.rows.length, stepOf = it => normStep(ri.steps[readStep(it)]) || null;
   for (const f of plan.fresh) if (!f.id) f.id = f.isbn && !state.books.has(f.isbn) ? f.isbn : 'm-' + uid();
   plan.rows.forEach((r, j) => {
-    const it = ri.items[r.i], id = r.bk.id, en = bookLang(r.bk) === 'en', was = books.get(id) || state.books.get(id);
+    const createdAt = now + (ri.desc ? N - j : j);
+    if (r.st === 'fill') fills.push({ ...r.old, date: r.real, ...(r.min && !r.old.minutes ? { minutes: r.min } : {}) });
+    const it = ri.items[r.i];
+    if (r.kind === 'video') {
+      if (r.st === 'new') reads.push({ id: uid(), kind: 'video', status: 'done', profileId: r.pid, date: r.date, title: r.title, minutes: r.min, rating: r.rate || null, note: r.note, ...(stepOf(it) ? { step: stepOf(it) } : {}), createdAt });
+      return;
+    }
+    const id = r.bk.id, en = bookLang(r.bk) === 'en', was = books.get(id) || state.books.get(id);
     const b = was ? { ...was } : { id, isbn: r.bk.isbn, title: r.bk.title, authors: '', publisher: '', cover: '', lang: r.bk.lang, owned: ri.shelf, audio: en && !!it.audio, createdAt: now };
     if (!was) added.push(id);
     // 비어 있는 칸만 채움
-    for (const [k, v] of [['authors', it.authors], ['publisher', it.publisher], ['pages', it.pages], ['series', it.series], ['step', normStep(ri.steps[readStep(it)]) || null], ...(en ? [['lex', it.lex], ['ar', it.ar]] : [])]) if ((b[k] == null || b[k] === '') && v != null && v !== '') { b[k] = v; if (k === 'step') stepped.add(id); }
+    for (const [k, v] of [['authors', it.authors], ['publisher', it.publisher], ['pages', it.pages], ['series', it.series], ['step', stepOf(it)], ...(en ? [['lex', it.lex], ['ar', it.ar]] : [])]) if ((b[k] == null || b[k] === '') && v != null && v !== '') { b[k] = v; if (k === 'step') stepped.add(id); }
     if (!b.isbn && it.isbn) b.isbn = it.isbn;
     if (r.own && !b.owned) { b.owned = true; owned.push(id); }
     if (r.rate && !b.ratings?.[r.pid]) { b.ratings = { ...(b.ratings || {}), [r.pid]: r.rate }; rates.push([id, r.pid]); }
     if (!was || JSON.stringify(b) !== JSON.stringify(was)) books.set(id, b);
-    if (r.st === 'fill') fills.push({ ...r.old, date: r.real, ...(r.min && !r.old.minutes ? { minutes: r.min } : {}) });
-    if (r.st === 'new') reads.push({ id: uid(), bookId: id, profileId: r.pid, date: r.date, kind: r.kind, status: 'done', whole: true, createdAt: now + (ri.desc ? N - j : j), ...(r.min ? { minutes: r.min } : {}) });
+    if (r.st === 'new') reads.push({ id: uid(), bookId: id, profileId: r.pid, date: r.date, kind: r.kind, status: 'done', whole: true, createdAt, ...(r.min ? { minutes: r.min } : {}) });
   });
   return { books: [...books.values()], reads, fills, rates, added, owned, stepped };
 }
@@ -2926,7 +2962,7 @@ function tryReads(out) {
   for (const p of profilesSorted()) {
     const x = a.ach[p.id], y = b.ach[p.id];
     const n = out.reads.filter(r => r.profileId === p.id).length;
-    if (n) who.push({ p, n, books: [x.books, y.books], pages: [x.pages, y.pages] });
+    if (n) who.push({ p, n, books: [x.books, y.books], pages: [x.pages, y.pages], minutes: [x.minutes, y.minutes], videos: out.reads.filter(r => r.profileId === p.id && isVideo(r)).length });
     for (const rw of rewardsOf(p)) { const d = y.rw[rw.id].wait - x.rw[rw.id].wait; if (d > 0) (rw.ms ? ms : gifts).push({ p, rw, n: d }); }
     for (const c of state.challenges.values()) if (c.reward && c.profileIds.includes(p.id)) {
       const got = new Set((c.claims || []).filter(q => q.pid === p.id).map(q => q.key));
@@ -2942,32 +2978,37 @@ function renderReads() {
   const top = $('#riList')?.scrollTop || 0, { c } = ri;
   const opt = (v, l, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
   const colSel = (id, k, label) => ri.cols.length ? `<label>${label}<select id="${id}">${opt('', '없음', c[k])}${ri.cols.map(x => opt(x, x.replace(/\s+/g, ' '), c[k])).join('')}</select></label>` : '';
-  const names = Object.keys(ri.map), plan = ri.plan = planReads();
+  const vids = ri.what === 'video', names = Object.keys(ri.map), plan = ri.plan = planReads();
   const { n } = plan, cnt = {}; for (const it of ri.items) for (const v of whoParts(it.cols[c.who])) cnt[v] = (cnt[v] || 0) + 1;
   const needWho = !(ri.byName.length && !c.who) && (!names.length || ri.items.some(it => !whoParts(it.cols[c.who]).length));
   const rateSeen = new Map(ri.items.map(it => String(it.cols[c.rate] ?? '').trim()).filter(Boolean).map(w => [w, readRate(w)])), rateBad = [...rateSeen].filter(x => !x[1]).map(x => x[0]);
   const asks = [...plan.asks.values()], hasMd = n.md > 0 && ri.items.some(it => !/(19|20)\d\d/.test(it.sheet || ''));
-  box.innerHTML = `<h2>읽은 책 ${ri.items.length}줄을 찾았어요</h2>
+  box.innerHTML = `<h2>${vids ? '영어영상' : '기록'} ${ri.items.length}줄을 찾았어요</h2>
     <p class="note">${esc(ri.name)}</p>
-    ${needWho ? `<label for="riWho">${names.length ? '이름이 비어 있는 줄은 누가 읽었나요?' : '누가 읽은 책인가요?'}</label><select id="riWho">${profileOptions(ri.who)}</select>` : ''}
-    ${ri.cols.length ? `<div class="two">${colSel('riDateCol', 'date', '읽은 날짜 칸')}${colSel('riWhoCol', 'who', '읽은 사람 칸')}</div>` : ''}
+    <label for="riWhat">무엇을 넣을까요?</label><select id="riWhat">${opt('book', '읽은 책', ri.what)}${opt('video', '영어영상', ri.what)}</select>
+    ${!vids && plan.rows.some(r => r.kind === 'video') ? '<p class="note">영어영상이라고 적힌 줄은 영어영상 기록으로 넣어요.</p>' : ''}
+    ${!vids && Object.keys(ri.kinds).length ? `<div class="stepbox"><b>파일에 적힌 말이 무엇인지 골라 주세요</b><ul>${Object.keys(ri.kinds).map(v => `<li><label><span>${esc(v)}</span><select class="rikind" data-v="${esc(v)}">${ri.kinds[v] === 'ask' ? opt('ask', '골라 주세요', 'ask') : ''}${[['read', '읽기'], ['listen', '집중듣기'], ['video', '영어영상'], ['', '상관없는 말'], ['skip', '넣지 않기']].map(([k, l]) => opt(k, l, ri.kinds[v])).join('')}</select></label></li>`).join('')}</ul></div>` : ''}
+    ${needWho ? `<label for="riWho">${names.length ? '이름이 비어 있는 줄은 누구의 기록인가요?' : vids ? '누가 봤나요?' : '누가 읽은 책인가요?'}</label><select id="riWho">${profileOptions(ri.who)}</select>` : ''}
+    ${ri.cols.length ? `<div class="two">${colSel('riDateCol', 'date', vids ? '본 날짜 칸' : '읽은 날짜 칸')}${colSel('riWhoCol', 'who', vids ? '본 사람 칸' : '읽은 사람 칸')}</div>` : ''}
     ${ri.byName.length && !c.who ? `<p class="note">칸 이름이 가족 이름과 같아서 <b>${esc(ri.byName.join(', '))}</b> 칸에 표시된 책을 그 사람의 기록으로 넣어요.</p>` : ''}
     ${ri.many ? '<p class="note warn">읽은 사람 칸에 서로 다른 값이 너무 많아서 이름으로 읽지 않았어요. 다른 칸을 골라 주세요.</p>' : ''}
     ${names.length ? `<div class="stepbox"><b>파일의 이름을 가족과 연결해 주세요</b><ul>${names.map(v => `<li><label><span>${esc(v)} <small>${cnt[v] || 0}줄</small></span>
       <select class="riname" data-v="${esc(v)}">${opt('', '골라 주세요', ri.map[v])}${profilesSorted().map(p => opt(p.id, p.name, ri.map[v])).join('')}${opt('all', '가족 모두', ri.map[v])}${opt('skip', '넣지 않기', ri.map[v])}</select></label></li>`).join('')}</ul></div>` : ''}
     ${Object.keys(ri.steps).length ? `<div class="stepbox"><b>우리집 단계 이름을 정해 주세요</b>
-      <p class="note">왼쪽은 파일에 적힌 값, 오른쪽은 앱에 저장할 이름이에요. 책 제목 앞의 [ ] 표시는 떼고 넣어요. 비워 두면 단계 없이 넣어요. 이미 단계가 적힌 책은 바꾸지 않아요.</p>
+      <p class="note">왼쪽은 파일에 적힌 값, 오른쪽은 앱에 저장할 이름이에요. 제목 앞의 [ ] 표시는 떼고 넣어요. 비워 두면 단계 없이 넣어요.${vids ? '' : ' 이미 단계가 적힌 책은 바꾸지 않아요.'}</p>
       <ul>${Object.keys(ri.steps).map(v => `<li><label><span>${esc(v)} <small>${ri.items.filter(it => readStep(it) === v).length}줄</small></span><input class="ristep" data-v="${esc(v)}" maxlength="20" value="${esc(ri.steps[v])}" placeholder="비어 있음" autocomplete="off"></label></li>`).join('')}</ul></div>` : ''}
     ${rateSeen.size ? `<p class="note">별점: ${[...rateSeen].filter(x => x[1]).sort((a, b) => b[1] - a[1]).map(([w, k]) => `${esc(w)} ${k}점`).join(' · ')}${rateBad.length ? `<br>별점으로 바꾸지 못한 말: ${esc(rateBad.slice(0, 4).join(', '))}` : ''}</p>` : ''}
+    ${ri.bareMin ? `<label for="riHour">「${esc(c.min)}」 칸의 숫자는</label><select id="riHour">${opt('m', '분', ri.hour ? 'h' : 'm')}${opt('h', '시간', ri.hour ? 'h' : 'm')}</select>` : ''}
+    ${n.notime ? `<label for="riVmin">시간이 없는 영상 ${n.notime}건은 몇 분으로 넣을까요?</label><input id="riVmin" type="number" inputmode="numeric" min="1" max="600" value="${ri.vmin || ''}" placeholder="비워 두면 시간 모름">` : ''}
     ${hasMd ? `<label for="riYear">연도가 없는 날짜는 몇 년인가요?</label><input id="riYear" type="number" inputmode="numeric" min="1990" max="${today().slice(0, 4)}" value="${ri.year}"><p class="note">아직 오지 않은 날이 되면 그 전해로 넣어요.</p>` : ''}
     ${n.blank ? `<label for="riUndated">날짜가 없는 기록 ${n.blank}건은 어떻게 넣을까요?</label>
       <select id="riUndated">${opt('none', '날짜 모름으로 넣기', ri.undated)}${opt('day', '한 날짜로 넣기', ri.undated)}${opt('skip', '넣지 않기', ri.undated)}</select>
       ${ri.undated === 'day' ? `<label>날짜<input type="date" id="riDay" value="${esc(ri.day)}" max="${today()}"></label>` : ''}
-      <p class="note">${ri.undated === 'none' ? '전체 권수·쪽수에는 더해지고, 달력과 달별 통계, 기간이 있는 챌린지에는 들어가지 않아요. 날짜는 나중에 고칠 수 있어요.' : ri.undated === 'day' ? '모두 이날 읽은 것으로 세서 그날의 통계와 챌린지 권수가 크게 늘 수 있어요.' : '날짜가 적힌 책만 넣어요.'}</p>` : ''}
+      <p class="note">${ri.undated === 'none' ? `전체 ${vids ? '시간' : '권수·쪽수'}에는 더해지고, 달력과 달별 통계, 기간이 있는 챌린지에는 들어가지 않아요. 날짜는 나중에 고칠 수 있어요.` : ri.undated === 'day' ? '모두 이날 기록으로 세서 그날의 통계와 챌린지 권수가 크게 늘 수 있어요.' : '날짜가 적힌 것만 넣어요.'}</p>` : ''}
     ${n.bad ? `<p class="note warn">날짜로 읽지 못한 칸이 ${n.bad}개 있어요: ${esc([...plan.badText].slice(0, 4).join(', '))}${plan.badText.size > 4 ? ' …' : ''}</p>` : ''}
     ${n.rough ? `<p class="note">연도나 달만 적힌 ${n.rough}건은 그해·그달 1일로 넣어요.</p>` : ''}
-    <div class="two"><label>한글책·영어책<select id="riLang">${opt('auto', '자동으로 나누기', ri.lang)}${opt('ko', '모두 한글책', ri.lang)}${opt('en', '모두 영어책', ri.lang)}</select></label>
-    ${plan.enNoKind ? `<label>영어책은<select id="riKind">${opt('read', '읽기', ri.kind)}${opt('listen', '집중듣기', ri.kind)}</select></label>` : ''}</div>
+    ${vids ? '' : `<div class="two"><label>한글책·영어책<select id="riLang">${opt('auto', '자동으로 나누기', ri.lang)}${opt('ko', '모두 한글책', ri.lang)}${opt('en', '모두 영어책', ri.lang)}</select></label>
+    ${plan.enNoKind ? `<label>영어책은<select id="riKind">${opt('read', '읽기', ri.kind)}${opt('listen', '집중듣기', ri.kind)}</select></label>` : ''}</div>`}
     ${asks.length ? `<details class="stepbox" id="riAsk"${ri.open.has('riAsk') ? ' open' : ''}><summary>비슷한 책이 이미 있어요 ${asks.length}권</summary>
       <p class="note">같은 책이면 그 책에 기록하고, 다른 책이면 새 책을 골라 주세요. 제목이 거의 같은 책은 미리 골라 뒀어요.</p>
       <ul class="riask">${asks.map(({ it, hit }) => { const v = ri.link[hit.key] ?? hit.def; return `<li><b>${esc(it.title)}</b>${it.authors ? `<small>${esc(it.authors)}</small>` : ''}
@@ -2989,15 +3030,15 @@ function updateReads(plan = planReads()) {
   $$('#riList .ris').forEach(e => {
     const rs = by[e.dataset.i]; e.classList.toggle('no', !rs?.some(r => r.st !== 'dup'));
     if (!rs) { e.textContent = ri.off.has(+e.dataset.i) ? '' : '넣지 않아요'; return; }
-    const g = {}; for (const r of rs) { const k = `${state.profiles.get(r.pid)?.name || ''} · ${fmtRec(r.date)}${r.kind === 'listen' ? ' · 집중듣기' : ''}${{ dup: ' · 이미 있는 기록', fill: ' · 날짜 채우기', new: '' }[r.st]}`; g[k] = (g[k] || 0) + 1; }
+    const g = {}; for (const r of rs) { const k = `${state.profiles.get(r.pid)?.name || ''} · ${fmtRec(r.date)}${r.kind === 'listen' ? ' · 집중듣기' : r.kind === 'video' ? ` · 영어영상 ${r.min ? fmtMin(r.min) : '시간 모름'}` : ''}${{ dup: ' · 이미 있는 기록', fill: ' · 날짜 채우기', new: '' }[r.st]}`; g[k] = (g[k] || 0) + 1; }
     e.textContent = Object.entries(g).map(([k, v]) => k + (v > 1 ? ` × ${v}` : '')).join(' / ');
   });
-  const dup = rows.filter(r => r.st === 'dup').length, skips = [[dup, '이미 있는 기록'], [n.unread, '읽었다는 표시가 없는 책'], [n.reading, '읽는 중인 책'], [n.video, '영어영상'], [n.nowho, '읽은 사람이 정해지지 않은 책'], [n.undated, '날짜가 없는 책']].filter(x => x[0]);
-  const used = new Set(rows.filter(r => r.st === 'new').map(r => r.bk)), fresh = plan.fresh.filter(f => used.has(f) && !out.owned.includes(f.id)).length;
+  const dup = rows.filter(r => r.st === 'dup').length, skips = [[dup, '이미 있는 기록'], [n.unread, '읽었다는 표시가 없는 책'], [n.reading, '읽는 중인 책'], [n.kind, '종류를 고르지 않았거나 뺀 기록'], [n.nowho, '사람이 정해지지 않은 기록'], [n.undated, '날짜가 없는 기록']].filter(x => x[0]);
+  const used = new Set(rows.filter(r => r.st === 'new' && r.bk).map(r => r.bk)), fresh = plan.fresh.filter(f => used.has(f) && !out.owned.includes(f.id)).length;
   const move = ([a, b], u) => `${a.toLocaleString()} → <b>${b.toLocaleString()}${u}</b>`;
   $('#riCount').textContent = `넣을 기록 ${out.reads.length}건`;
   $('#riSum').innerHTML = `<div class="stepbox"><b>이렇게 들어가요</b>
-    ${t.who.map(w => `<p>${esc(w.p.name)} <b>${w.n}건</b><small>전체 권수 ${move(w.books, '권')}${w.pages[1] !== w.pages[0] ? ` · 전체 쪽수 ${move(w.pages, '쪽')}` : ''}</small></p>`).join('') || (out.fills.length ? '' : '<p>새로 넣을 기록이 없어요.</p>')}
+    ${t.who.map(w => `<p>${esc(w.p.name)} <b>${w.n}건</b><small>${[w.videos && `영어영상 <b>${w.videos}회</b>`, w.books[1] !== w.books[0] && `전체 권수 ${move(w.books, '권')}`, w.pages[1] !== w.pages[0] && `전체 쪽수 ${move(w.pages, '쪽')}`, w.minutes[1] !== w.minutes[0] && `전체 시간 ${fmtMin(w.minutes[0])} → <b>${fmtMin(w.minutes[1])}</b>`].filter(Boolean).join(' · ')}</small></p>`).join('') || (out.fills.length ? '' : '<p>새로 넣을 기록이 없어요.</p>')}
     ${out.fills.length ? `<p>날짜 없이 넣었던 기록 ${out.fills.length}건에 날짜를 채워요.</p>` : ''}
     ${out.owned.length ? `<p class="note">「${esc(ri.c.own)}」 칸에 표시된 ${out.owned.length}권은 우리집 책장에도 넣어요.</p>` : ''}
     ${out.stepped.size ? `<p class="note">책 ${out.stepped.size}권에 우리집 단계를 적어요.</p>` : ''}
@@ -3020,6 +3061,10 @@ function changeReads(t) { // 불러오기 화면의 입력칸이 바뀌었을 �
   if (t.classList.contains('riname')) ri.map[t.dataset.v] = t.value;
   else if (t.classList.contains('rilink')) ri.link[t.dataset.k] = t.value;
   else if (t.id === 'riWho') ri.who = t.value;
+  else if (t.id === 'riWhat') ri.what = t.value;
+  else if (t.classList.contains('rikind')) ri.kinds[t.dataset.v] = t.value;
+  else if (t.id === 'riHour') ri.hour = t.value === 'h';
+  else if (t.id === 'riVmin') ri.vmin = Math.min(600, num(t.value) || 0);
   else if (t.id === 'riDateCol') { ri.c.date = t.value; if (ri.c.done === t.value) ri.c.done = ''; }
   else if (t.id === 'riWhoCol') { ri.c.who = t.value; mapReaders(); }
   else if (t.id === 'riUndated') ri.undated = t.value;
@@ -3036,11 +3081,13 @@ function doImportReads() {
   if (miss.length) { toast(`'${miss[0]}'님이 가족 중 누구인지 골라 주세요`); $('.riname')?.scrollIntoView({ block: 'center' }); return; }
   $$('.ristep').forEach(i => { ri.steps[i.dataset.v] = normStep(i.value); });
   if (Object.keys(ri.steps).length) LS.set('bf-steps', { ...LS.get('bf-steps', {}), ...ri.steps }); // 이 폰에만 기억
+  const ask = ri.what === 'video' ? null : Object.keys(ri.kinds).find(v => ri.kinds[v] === 'ask');
+  if (ask) { toast(`'${ask}'이(가) 무엇인지 골라 주세요`); $('.rikind')?.scrollIntoView({ block: 'center' }); return; }
   indexReads(); // 그사이 다른 폰에서 들어온 기록까지 보고 다시 계산
   const out = buildReads(planReads()), t = tryReads(out);
   if (!out.reads.length && !out.fills.length) { updateReads(); toast('새로 넣을 기록이 없어요'); return; }
   const olds = out.fills.map(f => state.reads.get(f.id)), skips = ri.pay ? [] : t.ms.map(g => [g.p.id, g.rw.id, g.n]);
-  const ids = new Set([...out.reads.map(r => r.bookId), ...out.fills.map(r => r.bookId)]);
+  const ids = new Set([...out.reads.map(r => r.bookId), ...out.fills.map(r => r.bookId)].filter(Boolean));
   const books = out.books.filter(b => ids.has(b.id) || state.books.has(b.id));
   const profiles = [...new Set(skips.map(s => s[0]))].map(pid => {
     const p = state.profiles.get(pid), rewards = { ...p.rewards };
@@ -3054,7 +3101,7 @@ function doImportReads() {
   const who = [...new Set(out.reads.map(r => r.profileId))]; if (who.length === 1 && who[0] !== state.current) { state.current = who[0]; LS.set('bf-current', who[0]); }
   if (!last) state.homeMode = 'books';
   ri = null; closeSheet(); state.view = 'home'; render();
-  toast(out.reads.length ? `읽은 기록 ${out.reads.length}건을 넣었어요` : `기록 ${out.fills.length}건에 날짜를 채웠어요`);
+  toast(out.reads.length ? `기록 ${out.reads.length}건을 넣었어요` : `기록 ${out.fills.length}건에 날짜를 채웠어요`);
 }
 function undoReads() {
   const u = LS.get('bf-rimp', null); if (!u) return;
@@ -3788,10 +3835,10 @@ function onSubmit(f) {
     if (!minutes) { toast('시청 시간을 적어 주세요'); $('#vfM').focus(); return; }
     if (minutes > 24 * 60) { toast('하루 24시간을 넘을 수 없어요'); return; }
     const old = state.reads.get(f.dataset.id);
-    const rec = { ...(old || { id: uid(), createdAt: Date.now() }), kind: 'video', status: 'done', profileId: $('#vfWho').value, date: $('#vfDate').value || today(),
-      title: $('#vfTitle').value.trim(), minutes, rating: num($('#vfRate').value) || null, note: $('#vfNote').value.trim() };
+    const rec = { ...(old || { id: uid(), createdAt: Date.now() }), kind: 'video', status: 'done', profileId: $('#vfWho').value, date: $('#vfDate').value || old?.date || today(),
+      title: $('#vfTitle').value.trim(), minutes, rating: num($('#vfRate').value) || null, note: $('#vfNote').value.trim(), step: normStep($('#vfStep').value) || null };
     store.put('reads', rec);
-    closeSheet(); state.cal.sel = rec.date; state.cal.month = rec.date.slice(0, 7); render();
+    closeSheet(); if (rec.date !== NODATE) { state.cal.sel = rec.date; state.cal.month = rec.date.slice(0, 7); } render();
     toast(`${state.profiles.get(rec.profileId)?.name}님 영어영상 ${fmtMin(minutes)} ${old ? '고쳤어요' : '기록했어요'}`);
   }
   if (f.id === 'wishForm') {
