@@ -551,3 +551,9 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 /* 새 버전 알림 띠: 입력창(.sheet)이나 스캔 화면보다 아래에 있어서 입력을 방해하지 않아요 */
 .updbar{position:fixed;left:50%;bottom:calc(100px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:7;display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100vw - 32px);padding:8px 8px 8px 18px;border-radius:14px;background:var(--ink);color:var(--bg);font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .updbar button{border:0;min-height:44px;padding:0 16px;border-radius:10px;background:var(--red);color:#fff;font-weight:700}
+
+/* ===== v4.9 AR 자동 찾기 ===== */
+#enBox .arfind{grid-column:1/-1}
+#enBox .note{grid-column:1/-1;margin:0}
+#enBox .note:empty{display:none}
+.linkb{background:none;border:0;padding:6px 0;min-height:0;font:inherit;color:var(--blue);text-decoration:underline}
