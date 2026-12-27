@@ -557,3 +557,29 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 #enBox .note{grid-column:1/-1;margin:0}
 #enBox .note:empty{display:none}
 .linkb{background:none;border:0;padding:6px 0;min-height:0;font:inherit;color:var(--blue);text-decoration:underline}
+
+/* 우리집 단계 */
+.tag.stp{background:var(--violet-soft);color:var(--violet)}
+.stephead{padding:16px 0 6px;border-bottom:2px solid var(--violet);color:var(--mute);font-size:14px;font-weight:600}
+.stephead b{color:var(--violet);font-size:16px}
+.stepbox{background:var(--card);border-radius:14px;padding:12px 14px;margin-top:10px}
+.stepbox ul{list-style:none;margin:8px 0 0;padding:0;max-height:34vh;overflow:auto}
+.stepbox li label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);align-items:center;gap:10px;margin:0 0 6px;color:var(--ink)}
+.stepbox li span{overflow-wrap:anywhere}
+.stepbox li small{color:var(--mute);font-weight:500}
+.stepbox li input{margin:0;min-height:44px}
+.imlist small.ist{color:var(--violet);font-weight:700}
+.imlist small.ist:empty{display:none}
+
+/* ===== v4.12 시리즈 · 안 읽은 책 챌린지 ===== */
+.series{color:var(--violet)!important;font-weight:700}
+.ghost.full.shch{margin-top:8px}
+#shelfList .chips{margin-top:4px}
+#shelfList .chips button{padding:0 9px;font-size:14px}
+.chtop>.ghost{flex:none}
+#chForm [hidden]{display:none}
+#chUnitBooks{margin-top:6px;font-size:18px}
+.pchecks .check small{color:var(--mute);font-weight:500}
+.pchecks .note{flex-basis:100%;margin:2px 0 0}
+.chleft{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:15px}
+.chleft span:nth-child(2){flex:1;min-width:0}
