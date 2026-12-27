@@ -93,6 +93,10 @@ const lvTags = b => stepTag(b) + (bookLang(b) !== 'en' ? '' : `${b?.lex != null 
 const normStep = v => { const s = String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 20); return /^\d+(\.\d+)?(\s?단계)?$/.test(s) ? s.replace(/\s?단계$/, '') + '단계' : s; };
 const stepTag = b => b?.step ? `<span class="tag stp">${esc(b.step)}</span>` : '';
 const bySteps = (a, b) => !a - !b || String(a || '').localeCompare(String(b || ''), 'ko', { numeric: true }); // 단계 없는 책은 맨 뒤
+// 시리즈 이름 (books.series). 책 화면·목록에 함께 보여 주고, 책장에서 시리즈별로 묶을 수 있음
+const normSeries = v => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 60);
+const seriesNames = () => [...new Set([...state.books.values()].map(b => b.series).filter(Boolean))].sort(bySteps);
+const byTitle = (a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }) || (a.authors || '').localeCompare(b.authors || '', 'ko');
 const stepNames = () => [...new Set([...state.books.values()].map(b => b.step).filter(Boolean))].sort(bySteps);
 const yes = v => /^(y|yes|o|○|◯|●|v|✓|✔|있음|있어요|보유|유|true|1|cd|mp3)$/i.test(String(v ?? '').trim());
 
@@ -111,8 +115,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.11';
-const BUILD = 'bookfoot-v15'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.12';
+const BUILD = 'bookfoot-v16'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -142,7 +146,7 @@ const state = {
   current: LS.get('bf-current', null),
   view: 'home', query: '', homeMode: 'dates', homeType: 'all', homeLimit: 60,
   cal: { month: today().slice(0, 7), sel: today() }, presetDate: null,
-  lib: { tab: 'shelf', wtab: 'want', lang: 'ko', q: '', filter: 'all', audio: 'all', step: 'all', sort: LS.get('bf-libsort', 'title'), limit: 100 },
+  lib: { tab: 'shelf', wtab: 'want', lang: 'ko', q: '', filter: 'all', audio: 'all', step: 'all', who: '', sort: LS.get('bf-libsort', 'title'), limit: 100 },
   stats: { tab: 'stats', period: 'month', anchor: today(), who: null, type: 'all', metric: 'books', chart: LS.get('bf-chart', 'bar'), gotWho: 'all' },
   mode: 'local', loaded: true, sync: '',
 };
@@ -479,7 +483,7 @@ function renderHomeList() {
     if (!q) return true;
     if (isVideo(r)) return [r.title, r.note].some(v => String(v || '').toLowerCase().includes(q));
     const b = state.books.get(r.bookId) || {};
-    return [b.title, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q));
+    return [b.title, b.series, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q));
   };
   const sorted = readsOf(p.id).sort(byDate);
   const ord = {}, cnt = {};
@@ -627,6 +631,8 @@ function shelfHtml() {
   const sc = {}; for (const b of owned) if (bookLang(b) === L.lang) sc[b.step || ''] = (sc[b.step || ''] || 0) + 1;
   const steps = Object.keys(sc).filter(Boolean).sort(bySteps);
   if (L.step !== 'all' && !sc[L.step]) L.step = 'all'; // 이름이 바뀌었거나 없어진 단계
+  const hasSeries = owned.some(b => b.series && bookLang(b) === L.lang), ps = profilesSorted();
+  if (L.who === p.id || (L.who !== 'all' && !state.profiles.has(L.who))) L.who = ''; // 비어 있으면 지금 고른 사용자
   const sel = v => L.step === v ? ' selected' : '';
   return `
     <div class="langtabs">${['ko', 'en'].map(l => `<button data-act="libLang" data-v="${l}" class="${L.lang === l ? 'on ' + l : ''}">
@@ -639,41 +645,54 @@ function shelfHtml() {
     </div>
     <input type="file" id="shelfFile" accept=".xlsx,.xls,.csv,.pdf,.txt" hidden>
     <input id="lq" type="search" placeholder="${LANG_LABEL[L.lang]} 책장에서 찾기" value="${esc(L.q)}" autocomplete="off">
-    ${chips('libFilter', [['all', '전체'], ['unread', `${p.name} · 아직 안 읽음`], ['read', `${p.name} · 읽음`]], L.filter)}
-    ${steps.length || L.lang === 'en' ? `<div class="filters">
-      ${steps.length ? `<label class="inl">단계<select id="libStep"><option value="all">전체</option>${steps.map(s => `<option value="${esc(s)}"${sel(s)}>${esc(s)} (${sc[s]}권)</option>`).join('')}${sc[''] ? `<option value=""${sel('')}>단계 없음 (${sc['']}권)</option>` : ''}</select></label>
-      <label class="inl">순서<select id="libSort"><option value="title">제목순</option><option value="step"${L.sort === 'step' ? ' selected' : ''}>단계순</option></select></label>` : ''}
+    ${steps.length || hasSeries || L.lang === 'en' || ps.length > 1 ? `<div class="filters">
+      ${ps.length > 1 ? `<label class="inl">누가<select id="libWho">${ps.map(x => `<option value="${esc(x.id)}"${x.id === (L.who || p.id) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="all"${L.who === 'all' ? ' selected' : ''}>가족 모두</option></select></label>` : ''}
+      ${steps.length ? `<label class="inl">단계<select id="libStep"><option value="all">전체</option>${steps.map(s => `<option value="${esc(s)}"${sel(s)}>${esc(s)} (${sc[s]}권)</option>`).join('')}${sc[''] ? `<option value=""${sel('')}>단계 없음 (${sc['']}권)</option>` : ''}</select></label>` : ''}
+      ${steps.length || hasSeries ? `<label class="inl">순서<select id="libSort"><option value="title">제목순</option>${steps.length ? `<option value="step"${L.sort === 'step' ? ' selected' : ''}>단계순</option>` : ''}${hasSeries ? `<option value="series"${L.sort === 'series' ? ' selected' : ''}>시리즈순</option>` : ''}</select></label>` : ''}
       ${L.lang === 'en' ? `<label class="inl">음원<select id="libAudio"><option value="all">전체</option><option value="yes"${L.audio === 'yes' ? ' selected' : ''}>음원 있음</option><option value="no"${L.audio === 'no' ? ' selected' : ''}>음원 없음</option></select></label>` : ''}
     </div>` : ''}
     <div id="shelfList"></div>`;
 }
 
+// 책마다 몇 번 읽었는지. who: 프로필 id 또는 'all'(가족 모두)
+function shelfCounts(who) {
+  const c = {};
+  for (const r of state.reads.values()) if (!isVideo(r) && (who === 'all' || r.profileId === who)) { const o = (c[r.bookId] ||= { read: 0, listen: 0 }); if (isDone(r)) o[kindOf(r)]++; }
+  return c;
+}
+const shelfState = k => !k ? 'unread' : k.read || k.listen ? 'read' : 'reading'; // 한 번이라도 완료(집중듣기 포함)했으면 읽은 책
+const bookRow = (b, badges, who, series = true) => `<li><button class="row" data-act="book" data-id="${esc(b.id)}" data-who="${esc(who)}">${cover(b)}
+      <span class="meta"><b>${esc(b.title)}</b>${series && b.series ? `<small class="series">${esc(b.series)}</small>` : ''}<small>${esc(bookSub(b))}${b.pages ? ` · ${b.pages}쪽` : ''}</small>${lvTags(b) || ratingOf(b, who) ? `<small>${lvTags(b)}${starsMini(ratingOf(b, who))}</small>` : ''}${b.needsInfo ? '<small class="warn">책 정보를 채워 주세요</small>' : ''}</span>
+      <span class="badges">${badges}</span>
+    </button></li>`;
+
 function renderShelfList() {
   const box = $('#shelfList'); const p = cur(); const L = state.lib; if (!box || !p) return;
-  const q = L.q.trim().toLowerCase();
-  const c = {};
-  for (const r of state.reads.values()) if (r.profileId === p.id) { const o = (c[r.bookId] ||= { read: 0, listen: 0, any: 0 }); o.any++; if (isDone(r)) o[kindOf(r)]++; }
+  const q = L.q.trim().toLowerCase(), who = L.who || p.id;
+  const c = shelfCounts(who);
   const all = [...state.books.values()].filter(b => b.owned && bookLang(b) === L.lang);
-  const grouped = L.sort === 'step' && all.some(b => b.step);
-  const list = all.filter(b => (!q || [b.title, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q)))
-    && (L.filter === 'all' || (L.filter === 'unread' ? !c[b.id] : !!c[b.id]))
-    && (L.lang !== 'en' || L.audio === 'all' || (L.audio === 'yes' ? !!b.audio : !b.audio))
-    && (L.step === 'all' || (b.step || '') === L.step))
-    .sort((a, b) => (grouped && bySteps(a.step, b.step)) || a.title.localeCompare(b.title, 'ko') || (a.authors || '').localeCompare(b.authors || '', 'ko'));
   if (!all.length) {
     box.innerHTML = `<p class="empty">${LANG_LABEL[L.lang]} 책장이 비어 있어요.<br>바코드로 찍거나 엑셀·PDF 목록을 불러와 보세요.</p>`;
     return;
   }
+  const by = ['step', 'series'].includes(L.sort) && all.some(b => b[L.sort]) ? L.sort : ''; // 무엇으로 묶어 보여 줄지
+  const base = all.filter(b => (!q || [b.title, b.series, b.authors, b.publisher, b.isbn].some(v => String(v || '').toLowerCase().includes(q)))
+    && (L.lang !== 'en' || L.audio === 'all' || (L.audio === 'yes' ? !!b.audio : !b.audio))
+    && (L.step === 'all' || (b.step || '') === L.step));
+  const n = { all: base.length, unread: 0, reading: 0, read: 0 }; for (const b of base) n[shelfState(c[b.id])]++;
+  const list = base.filter(b => L.filter === 'all' || shelfState(c[b.id]) === L.filter)
+    .sort((a, b) => (by && bySteps(a[by], b[by])) || byTitle(a, b));
   const lim = list.slice(0, L.limit);
-  const per = {}; if (grouped) for (const b of list) per[b.step || ''] = (per[b.step || ''] || 0) + 1;
+  const per = {}; if (by) for (const b of list) per[b[by] || ''] = (per[b[by] || ''] || 0) + 1;
   const nAu = L.lang === 'en' ? list.filter(b => b.audio).length : 0;
-  box.innerHTML = `<p class="note">${list.length}권${list.length !== all.length ? ` / 전체 ${all.length}권` : ''}${L.lang === 'en' ? ` · 음원 있음 ${nAu}권` : ''}</p>
+  box.innerHTML = `${chips('libFilter', [['all', `전체 ${n.all}`], ['unread', `안 읽은 책 ${n.unread}`], ['reading', `읽는 중 ${n.reading}`], ['read', `읽은 책 ${n.read}`]], L.filter)}
+    <p class="note">${who === 'all' ? '가족 모두의 기록으로 나눴어요. 안 읽은 책은 가족 중 아무도 읽지 않은 책이에요.' : `${esc(state.profiles.get(who)?.name)}님 기록으로 나눴어요.`}</p>
+    ${L.filter === 'unread' && list.length ? '<button class="ghost full shch" data-act="shelfCh">안 읽은 책 읽기 챌린지 만들기</button>' : ''}
+    <p class="note">${list.length}권${list.length !== all.length ? ` / 전체 ${all.length}권` : ''}${L.lang === 'en' ? ` · 음원 있음 ${nAu}권` : ''}</p>
+    ${list.length ? '' : '<p class="empty">여기에 해당하는 책이 없어요.</p>'}
     <ul class="list">${lim.map((b, i) => {
-    const k = c[b.id], st = b.step || '';
-    return `${grouped && (!i || (lim[i - 1].step || '') !== st) ? `<li class="stephead"><b>${esc(st || '단계 없음')}</b> ${per[st]}권</li>` : ''}<li><button class="row" data-act="book" data-id="${esc(b.id)}">${cover(b)}
-      <span class="meta"><b>${esc(b.title)}</b><small>${esc(bookSub(b))}${b.pages ? ` · ${b.pages}쪽` : ''}</small>${lvTags(b) || ratingOf(b, p.id) ? `<small>${lvTags(b)}${starsMini(ratingOf(b, p.id))}</small>` : ''}${b.needsInfo ? '<small class="warn">책 정보를 채워 주세요</small>' : ''}</span>
-      <span class="badges">${k ? `${k.read ? `<span class="badge re">읽기 ${k.read}</span>` : ''}${k.listen ? `<span class="badge ls">듣기 ${k.listen}</span>` : ''}${!k.read && !k.listen ? '<span class="badge">진행 중</span>' : ''}` : '<span class="badge">안 읽음</span>'}</span>
-    </button></li>`;
+    const k = c[b.id], g = by && (b[by] || '');
+    return `${by && (!i || (lim[i - 1][by] || '') !== g) ? `<li class="stephead"><b>${esc(g || (by === 'step' ? '단계 없음' : '시리즈 없음'))}</b> ${per[g]}권</li>` : ''}${bookRow(b, k ? `${k.read ? `<span class="badge re">읽기 ${k.read}</span>` : ''}${k.listen ? `<span class="badge ls">듣기 ${k.listen}</span>` : ''}${!k.read && !k.listen ? '<span class="badge">읽는 중</span>' : ''}` : '<span class="badge">안 읽음</span>', who === 'all' ? p.id : who, by !== 'series')}`;
   }).join('')}</ul>
     ${list.length > L.limit ? `<button class="more" data-act="libMore">더 보기 (${list.length - L.limit}권 남음)</button>` : ''}`;
 }
@@ -1152,20 +1171,34 @@ function chRange(c, ref = today()) {
   const a = ymd(pi.start);
   return { a: c.start && a < c.start ? c.start : a, z: c.end && ymd(pi.end) > c.end ? c.end : ymd(pi.end) };
 }
-function chValue(c, pid, a, z) {
-  let v = 0;
-  for (const r of state.reads.values()) if (r.profileId === pid && r.date >= a && r.date <= z && (c.type === 'all' || typeOf(r) === c.type)) v += valueOf(r, c.metric);
-  return v;
+/* 안 읽은 우리집 책 챌린지: shelf=true, steps=고른 단계들(비어 있으면 모든 단계, ''는 단계 없는 책), type은 책 언어(all|ko|en).
+   책마다 '처음 완료한 날'에 한 번만 세므로, 전에 읽은 책을 다시 읽어도 더해지지 않음 */
+const inShelfCh = (c, b) => !!b.owned && (c.type === 'all' || bookLang(b) === c.type) && (!c.steps?.length || c.steps.includes(b.step || ''));
+function firstDone(pid) {
+  const m = new Map();
+  for (const r of state.reads.values()) if (r.profileId === pid && isBookDone(r) && !(m.get(r.bookId) <= r.date)) m.set(r.bookId, r.date);
+  return m;
 }
+function chUnread(c, pid) { // 이 챌린지에서 아직 안 읽은 책
+  const done = firstDone(pid);
+  return [...state.books.values()].filter(b => inShelfCh(c, b) && !done.has(b.id));
+}
+function chRows(c, pid) { // 챌린지에 더해지는 [날짜, 값]
+  if (c.shelf) return [...firstDone(pid)].filter(([id]) => { const b = state.books.get(id); return b && inShelfCh(c, b); }).map(([, date]) => [date, 1]);
+  const out = [];
+  for (const r of state.reads.values()) if (r.profileId === pid && (c.type === 'all' || typeOf(r) === c.type)) out.push([r.date, valueOf(r, c.metric)]);
+  return out;
+}
+const chValue = (c, pid, a, z, rows = chRows(c, pid)) => rows.reduce((s, [d, v]) => d >= a && d <= z ? s + v : s, 0);
 const chActive = c => c.unit === 'custom' ? today() <= c.end : (!c.end || today() <= c.end);
 const activeChallenges = () => [...state.challenges.values()].filter(chActive).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 function chHistory(c, pid, n = 6) { // 지난 기간 달성 여부 (오래된 것 → 최근)
-  const out = []; let ref = today();
+  const out = [], rows = chRows(c, pid); let ref = today();
   for (let i = 0; i < n; i++) {
     ref = shiftAnchor(c.unit, ref, -1);
     const { a, z } = chRange(c, ref);
     if (c.start && z < c.start) break;
-    out.unshift(chValue(c, pid, a, z) >= c.target);
+    out.unshift(chValue(c, pid, a, z, rows) >= c.target);
   }
   return out;
 }
@@ -1185,7 +1218,9 @@ function chPeriodText(c) {
   const { a, z } = chRange(c);
   return c.unit === 'day' ? `오늘 ${fmtShort(t)}` : `${CH_PERIOD[c.unit]} ${fmtShort(a)} ~ ${fmtShort(z)} · ${daysBetween(t, z) + 1}일 남음`;
 }
-const chGoalText = c => `${c.unit === 'custom' ? '기간 동안' : CH_UNIT[c.unit]} ${c.target.toLocaleString()}${METRIC[c.metric].unit}${c.type !== 'all' ? ` · ${TYPES[c.type].label}` : ''}`;
+const stepLabel = s => s || '단계 없음';
+const chShelfText = c => ['안 읽은 우리집 책', c.type !== 'all' && LANG_LABEL[c.type], c.steps?.length && [...c.steps].sort(bySteps).map(stepLabel).join(', ')].filter(Boolean).join(' · ');
+const chGoalText = c => `${c.unit === 'custom' ? '기간 동안' : CH_UNIT[c.unit]} ${c.target.toLocaleString()}${METRIC[c.metric].unit}${c.shelf ? ` · ${chShelfText(c)}` : c.type !== 'all' ? ` · ${TYPES[c.type].label}` : ''}`;
 
 function chProgressRow(c, p, full = true) {
   const { a, z } = chRange(c);
@@ -1210,13 +1245,24 @@ function chProgressRow(c, p, full = true) {
   return `<div class="chp">${avatar(p)}<div class="chbar"><div class="pbar big${ok ? ' ok' : ''}"><i style="width:${pct}%"></i></div>${extra}${hist}</div>
     <b class="${ok ? 'okt' : ''}">${ok ? '달성 ' : ''}${v.toLocaleString()}<small>/${c.target.toLocaleString()}${METRIC[c.metric].unit}</small></b></div>`;
 }
+const chLeftBtn = (c, p) => { if (!c.shelf) return ''; const n = chUnread(c, p.id).length; return n ? `<button class="ghost full shch" data-act="chBooks" data-id="${esc(c.id)}" data-pid="${esc(p.id)}">${esc(p.name)} · 안 읽은 책 ${n}권 보기</button>` : `<p class="note">${esc(p.name)}님은 이 책들을 모두 읽었어요.</p>`; };
+// 챌린지에서 고를 수 있는 안 읽은 책 목록. 누르면 바로 기록할 수 있음
+function openChBooks(c, pid, limit = 100) {
+  const c2 = shelfCounts(pid), p = state.profiles.get(pid); if (!c || !p) return;
+  const list = chUnread(c, pid).sort((a, b) => !c2[a.id] - !c2[b.id] || bySteps(a.step, b.step) || bySteps(a.series, b.series) || byTitle(a, b));
+  openSheet(`<h2>${esc(p.name)}님이 안 읽은 책 ${list.length}권</h2>
+    <p class="note">${esc(c.name)} · ${esc(chShelfText(c))}<br>책을 누르고 '완료'로 기록하면 챌린지에 1권이 더해져요.</p>
+    <ul class="list">${list.slice(0, limit).map(b => bookRow(b, c2[b.id] ? '<span class="badge">읽는 중</span>' : '', pid)).join('')}</ul>
+    ${list.length > limit ? `<button class="more" data-act="chBooks" data-id="${esc(c.id)}" data-pid="${esc(pid)}" data-n="${limit + 100}">더 보기 (${list.length - limit}권 남음)</button>` : ''}
+    <div class="btns"><button type="button" class="ghost" data-act="closeSheet">닫기</button></div>`);
+}
 function challengeCard(c) {
   const ps = profilesSorted().filter(p => c.profileIds.includes(p.id));
   return `<div class="chcard">
     <div class="chtop"><div><b>${esc(c.name)}</b><small>${esc(chGoalText(c))}</small></div>
       <button class="ghost sm" data-act="chEdit" data-id="${esc(c.id)}">수정</button></div>
     <small class="chper">${esc(chPeriodText(c))}</small>${chRewardLine(c)}
-    ${ps.map(p => chProgressRow(c, p) + chReady(c, p, p.name)).join('') || '<p class="note">참여하는 가족이 없어요.</p>'}
+    ${ps.map(p => chProgressRow(c, p) + chReady(c, p, p.name) + chLeftBtn(c, p)).join('') || '<p class="note">참여하는 가족이 없어요.</p>'}
   </div>`;
 }
 function miniChallenge(c, pid) {
@@ -1234,7 +1280,7 @@ function renderChallenges() {
       <button class="primary" data-act="chAdd">＋ 만들기</button></div>
     ${act.length ? act.map(challengeCard).join('') : `<div class="chempty"><p>아직 챌린지가 없어요. 예를 들면 이런 걸 해 볼 수 있어요.</p>
       <div class="chips">${[['매일 20쪽', 'day', 'pages', 20], ['매주 5권', 'week', 'books', 5], ['겨울방학 50권', 'custom', 'books', 50], ['매일 영어영상 30분', 'day', 'minutes', 30], ['분기마다 영어 30권', 'quarter', 'books', 30]].map(([l, u, m, n]) =>
-      `<button data-act="chPreset" data-u="${u}" data-m="${m}" data-n="${n}" data-l="${esc(l)}">${esc(l)}</button>`).join('')}</div></div>`}
+      `<button data-act="chPreset" data-u="${u}" data-m="${m}" data-n="${n}" data-l="${esc(l)}">${esc(l)}</button>`).join('')}<button data-act="shelfCh" data-all="1">안 읽은 우리집 책 읽기</button></div></div>`}
     ${past.length ? `<details class="done"><summary>끝난 챌린지 · ${past.length}개</summary>${past.map(c => {
       const ps = profilesSorted().filter(p => c.profileIds.includes(p.id));
       return `<div class="chcard past"><div class="chtop"><div><b>${esc(c.name)}</b><small>${esc(chGoalText(c))} · ${fmtShort(c.start)}~${fmtShort(c.end)}</small></div>
@@ -1245,11 +1291,13 @@ function renderChallenges() {
 }
 
 function challengeForm(c) {
-  const isNew = !c;
-  c = c || { name: '', unit: 'week', start: today(), end: '', metric: 'books', target: 5, type: 'all', profileIds: state.current ? [state.current] : [] };
+  const isNew = !c?.id;
+  c = { name: '', unit: 'week', start: today(), end: '', metric: 'books', target: 5, type: 'all', profileIds: state.current ? [state.current] : [], ...c };
   return `<h2>${isNew ? '챌린지 만들기' : '챌린지 수정'}</h2>
   <form id="chForm" data-id="${esc(c.id || '')}">
     <label>이름 *<input id="chName" required maxlength="40" value="${esc(c.name)}" placeholder="예: 겨울방학 100권 읽기"></label>
+    <label>어떤 챌린지인가요</label>
+    ${radios('chKind', [['read', '읽은 만큼'], ['shelf', '안 읽은 우리집 책']], c.shelf ? 'shelf' : 'read')}
     <label>기간</label>
     ${radios('chUnit', [['day', '매일'], ['week', '매주'], ['month', '매월'], ['quarter', '분기'], ['custom', '기간 지정']], c.unit)}
     <p class="note" id="chUnitNote"></p>
@@ -1259,10 +1307,18 @@ function challengeForm(c) {
     </div>
     <label>목표</label>
     <div class="goal"><input type="number" id="chTarget" inputmode="numeric" min="1" value="${esc(c.target)}" required>
-      ${radios('chMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], c.metric)}</div>
-    <p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수, 분은 기록에 적은 시간(읽기·듣기·영상)을 더해요.</p>
+      <div id="chMetricBox">${radios('chMetric', [['books', '권'], ['pages', '쪽'], ['minutes', '분']], c.metric)}</div><b id="chUnitBooks">권</b></div>
+    <div id="chReadBox"><p class="note">권은 '완료'로 기록한 책, 쪽은 읽은(들은) 쪽수, 분은 기록에 적은 시간(읽기·듣기·영상)을 더해요.</p>
     <label>무엇을</label>
-    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어책'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}
+    ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어책'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}</div>
+    <div id="chShelfBox">
+      <p class="note">우리집 책장에 있는 책을 <b>처음으로 완료</b>하면 1권으로 세요. 전에 읽은 책을 다시 읽은 것은 세지 않아요. 영어책은 읽기와 집중듣기 중 하나만 완료해도 돼요.</p>
+      <label>어느 책장</label>
+      ${radios('chLang', [['all', '전체'], ['ko', '한글책'], ['en', '영어책']], c.shelf ? c.type : 'all')}
+      <label>우리집 단계</label>
+      <div id="chSteps" class="pchecks"></div>
+      <div id="chLeft"></div>
+    </div>
     <label>달성하면 받을 보상 (선택)<input id="chReward" maxlength="60" value="${esc(c.reward || '')}" placeholder="예: 놀이공원 가기, 용돈 5,000원" autocomplete="off"></label>
     <p class="note" id="chRewardNote"></p>
     <label>누가 참여하나요</label>
@@ -1276,7 +1332,30 @@ function syncChForm() {
   $('#chUnitNote').textContent = u === 'custom' ? '방학처럼 시작일과 끝나는 날을 정해요. 그 기간 전체의 목표예요.'
     : `${CH_UNIT[u]} 새로 시작해요. 끝나는 날은 비워 두면 계속 이어져요.`;
   $('#chEnd').required = u === 'custom';
+  const shelf = radioVal('chKind') === 'shelf';
+  $('#chShelfBox').hidden = $('#chUnitBooks').hidden = !shelf; $('#chReadBox').hidden = $('#chMetricBox').hidden = shelf;
+  if (shelf) syncChShelf();
   $('#chRewardNote').textContent = u === 'custom' ? '기간 안에 목표를 채우면 참여한 사람마다 한 번 받아요.' : `${CH_UNIT[u]} 목표를 채울 때마다 참여한 사람마다 한 번씩 받아요.`;
+}
+
+let chSteps = []; // 챌린지 창에서 고른 단계들
+function openChallenge(c) { chSteps = [...(c?.steps || [])]; openSheet(challengeForm(c)); syncChForm(); }
+function syncChShelf() { // 고를 수 있는 단계와, 사람마다 안 읽은 책이 몇 권인지
+  const type = radioVal('chLang'), start = $('#chStart').value || today(), custom = radioVal('chUnit') === 'custom';
+  const cnt = {}; for (const b of state.books.values()) if (inShelfCh({ type }, b)) cnt[b.step || ''] = (cnt[b.step || ''] || 0) + 1;
+  for (const s of chSteps) cnt[s] ||= 0; // 전에 골라 둔 단계는 책이 없어도 보여서 끌 수 있게
+  const steps = Object.keys(cnt).sort(bySteps);
+  $('#chSteps').innerHTML = steps.some(Boolean) ? steps.map(s => `<label class="check"><input type="checkbox" name="chStep" value="${esc(s)}"${chSteps.includes(s) ? ' checked' : ''}>${esc(stepLabel(s))} <small>${cnt[s]}권</small></label>`).join('')
+    + '<p class="note">여러 단계를 함께 고를 수 있어요. 하나도 안 고르면 모든 단계예요.</p>'
+    : '<p class="note">단계를 적은 책이 아직 없어요. 책 정보에 「우리집 단계」를 적으면 여기서 고를 수 있어요.</p>';
+  const c = { shelf: true, type, steps: chSteps }, target = num($('#chTarget').value) || 0;
+  const rows = $$('[name=chWho]:checked').map(x => state.profiles.get(x.value)).filter(Boolean).map(p => {
+    const left = chUnread(c, p.id).length; // 기간 지정이면 시작일 뒤에 이미 읽은 책도 목표에 들어감
+    return { p, left, max: left + (custom ? chValue(c, p.id, start, $('#chEnd').value || '9999-12-31') : 0) };
+  });
+  const over = rows.filter(x => x.max < target);
+  $('#chLeft').innerHTML = rows.map(({ p, left, max }) => `<div class="chleft">${avatar(p)}<span>${esc(p.name)} · 안 읽은 책 <b>${left}권</b></span>${max && custom ? `<button type="button" class="ghost sm" data-act="chAllLeft" data-n="${max}">${max}권 모두 읽기</button>` : ''}</div>`).join('')
+    + (over.length ? `<p class="note warn">${esc(over.map(x => x.p.name).join(', '))}님은 남은 책이 목표보다 적어요. 목표를 줄이거나 단계를 더 골라 주세요.</p>` : '');
 }
 
 /* ---------- 보상 (프로필별, 독서량이 목표에 닿으면 받기) ---------- */
@@ -1370,9 +1449,9 @@ function chKey(c, date) {
 }
 function chDoneKeys(c, pid) { // 목표를 채운 기간들의 시작일
   const sum = {};
-  for (const r of state.reads.values()) {
-    if (r.profileId !== pid || (c.start && r.date < c.start) || (c.end && r.date > c.end) || (c.type !== 'all' && typeOf(r) !== c.type)) continue;
-    const v = valueOf(r, c.metric); if (v) { const k = chKey(c, r.date); sum[k] = (sum[k] || 0) + v; }
+  for (const [date, v] of chRows(c, pid)) {
+    if (!v || (c.start && date < c.start) || (c.end && date > c.end)) continue;
+    const k = chKey(c, date); sum[k] = (sum[k] || 0) + v;
   }
   return Object.keys(sum).filter(k => sum[k] >= c.target).sort();
 }
@@ -1756,7 +1835,7 @@ function openBook(id, opts = {}) {
   const draw = () => {
     const b = state.books.get(id); if (!b) { closeSheet(); return; }
     const keep = first ? {} : { date: $('#adDate')?.value, who: $('#adWho')?.value, kind: radioVal('adKind'), status: radioVal('adStatus'), from: $('#adFrom')?.value, to: $('#adTo')?.value, min: durTotal('ad') };
-    const who = state.profiles.has(keep.who) ? keep.who : state.current;
+    const who = [keep.who, opts.who].find(x => state.profiles.has(x)) || state.current;
     const lang = bookLang(b);
     const kind = lang === 'en' ? (keep.kind || opts.kind || LS.get('bf-kind', 'read')) : 'read';
     const pr = progressOf(id, who, kind);
@@ -1776,7 +1855,7 @@ function openBook(id, opts = {}) {
     openSheet(`
       ${opts.scanned ? '<p class="found">이미 등록된 책이에요</p>' : ''}
       <div class="bk">${cover(b, 'cv lg')}<div>
-        <h2>${esc(b.title)}</h2><p>${esc(b.authors || '저자 미입력')}</p>
+        <h2>${esc(b.title)}</h2>${b.series ? `<p class="series">시리즈 · ${esc(b.series)}</p>` : ''}<p>${esc(b.authors || '저자 미입력')}</p>
         <small>${esc([b.publisher || '출판사 미입력', b.pages ? `${b.pages}쪽` : '', b.isbn ? 'ISBN ' + b.isbn : ''].filter(Boolean).join(' · '))}</small>
         <div class="tags">${langTag(lang)}${lvTags(b)}${b.owned ? '<span class="tag own">우리집 책장</span>' : ''}</div>
         ${sameTitle.length ? `<small class="same">같은 제목의 다른 책 ${sameTitle.length}권이 있어요</small>` : ''}</div></div>
@@ -1862,7 +1941,11 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
       <label>전체 쪽수<input id="nbTotal" type="number" inputmode="numeric" min="1" value="${esc(b.pages || '')}" placeholder="선택"></label>
       <div><label>구분</label>${radios('nbLang', [['ko', '한글'], ['en', '영어']], lang)}</div>
     </div>
-    <label>우리집 단계 (선택)<input id="nbStep" maxlength="20" list="nbSteps" value="${esc(b.step || '')}" autocomplete="off" placeholder="예: 1단계"></label>
+    <div class="two">
+      <label>시리즈 (선택)<input id="nbSeries" maxlength="60" list="nbSeriesList" value="${esc(b.series || '')}" autocomplete="off" placeholder="예: 마법의 시간여행"></label>
+      <label>우리집 단계 (선택)<input id="nbStep" maxlength="20" list="nbSteps" value="${esc(b.step || '')}" autocomplete="off" placeholder="예: 1단계"></label>
+    </div>
+    <datalist id="nbSeriesList">${seriesNames().map(s => `<option value="${esc(s)}">`).join('')}</datalist>
     <datalist id="nbSteps">${stepNames().map(s => `<option value="${esc(s)}">`).join('')}</datalist>
     <div id="enBox" class="two"${lang === 'en' ? '' : ' hidden'}>
       <label>렉사일 지수<input id="nbLex" autocomplete="off" autocapitalize="characters" maxlength="8" value="${esc(fmtLex(b.lex))}" placeholder="예: 470L"></label>
@@ -2007,6 +2090,7 @@ const H = {
   author: /저자|지은이|작가|글쓴이|author|writer/i,
   publisher: /출판사|출판|publisher/i,
   isbn: /isbn/i,
+  series: /^(시리즈|총서|전집)(\s*(명|이름|제목))?$|^series(\s*(name|title))?$/i,
   pages: /쪽수|페이지|pages?/i,
   ar: /^(ar|ar\s*지수|ar\s*레벨|ar\s*level|atos|bl)$/i,
   lex: /렉사일|lexile/i,
@@ -2023,7 +2107,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
   rows = rows.map(r => r.map(c => String(c ?? '').trim()));
   let hi = -1, stepAt = -1, rest = []; const map = {};
   // 첫 15줄 가운데 칸 이름(제목·저자·출판사 …)이 가장 많은 줄이 머리글. 'Book'이 든 책 제목이나 표 제목을 머리글로 잘못 보지 않게
-  const at = (r, re) => r.findIndex(c => re.test(c) && c.length <= 12);
+  const at = (r, re) => r.findIndex(c => re.test(c) && c.length <= 12 && (re === H.series || !H.series.test(c))); // '시리즈 제목' 칸을 책 제목으로 보지 않게
   const score = r => Object.values(H).filter(re => at(r, re) >= 0).length;
   let best = 0;
   rows.slice(0, 15).forEach((r, i) => { if (at(r, H.title) >= 0 && score(r) > best) { best = score(r); hi = i; } });
@@ -2039,7 +2123,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
   for (const r of body) {
     const nonEmpty = r.filter(Boolean); if (!nonEmpty.length) continue;
     if (hi >= 0 ? nonEmpty.join('|') === rows[hi].filter(Boolean).join('|') : score(r) > 1) continue; // 쪽마다 되풀이되는 머리글
-    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, step = '', cols = null;
+    let title = '', authors = '', publisher = '', lang = sheetLang, isbn = '', pages = null, ar = null, lex = null, audio = null, step = '', series = '', cols = null;
     if (hi >= 0 && !loose) {
       title = r[map.title] || ''; authors = map.author != null ? r[map.author] : ''; publisher = map.publisher != null ? r[map.publisher] : '';
       if (map.isbn != null) isbn = toIsbn13(r[map.isbn]) || '';
@@ -2048,6 +2132,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
       if (map.ar != null) ar = normAR(r[map.ar]);
       if (map.lex != null) lex = normLex(r[map.lex]);
       if (map.audio != null) audio = yes(r[map.audio]);
+      if (map.series != null) series = normSeries(r[map.series]);
       if (stepAt >= 0) step = r[stepAt] || '';
       cols = Object.fromEntries(rest.filter(j => j !== stepAt).map(j => [rows[hi][j], r[j] || '']));
     } else {
@@ -2060,7 +2145,7 @@ function rowsToItems(rows, sheetLang = null, loose = false) {
     if (!isbn) isbn = findIsbnIn(r);
     title = title.replace(/^\s*\d+[.)]\s+/, '').trim();
     if (isJunk(title) || title.length > 150) continue;
-    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, step, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
+    out.push({ title, authors: authors || '', publisher: publisher || '', isbn, lang, pages, ar, lex, audio, step, series, stepHead: stepAt >= 0 ? rows[hi][stepAt] : '', cols });
   }
   return out;
 }
@@ -2155,7 +2240,7 @@ function previewImport(items, fromPdf = false) {
     <div id="imSteps"></div>` : ''}
     <div class="imtools"><span id="imCount"></span><button type="button" data-act="imAll" data-v="1">모두 선택</button><button type="button" data-act="imAll" data-v="0">모두 해제</button></div>
     <ul class="imlist">${items.map((it, i) => `<li><label><input type="checkbox" data-i="${i}" checked>
-      <span><b>${esc(it.title)}</b><small>${esc([it.authors, it.publisher, it.pages ? it.pages + '쪽' : '', it.lex != null ? '렉사일 ' + fmtLex(it.lex) : '', it.ar != null ? 'AR ' + it.ar : '', it.audio ? '음원 있음' : '', it.isbn].filter(Boolean).join(' · '))}</small><small class="ist" data-i="${i}"></small></span>
+      <span><b>${esc(it.title)}</b><small>${esc([it.series, it.authors, it.publisher, it.pages ? it.pages + '쪽' : '', it.lex != null ? '렉사일 ' + fmtLex(it.lex) : '', it.ar != null ? 'AR ' + it.ar : '', it.audio ? '음원 있음' : '', it.isbn].filter(Boolean).join(' · '))}</small><small class="ist" data-i="${i}"></small></span>
       <em class="lt" data-i="${i}"></em></label></li>`).join('')}</ul>
     <div class="btns sticky"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary" data-act="imDo">책장에 넣기</button></div>`);
   renderImSteps();
@@ -2209,12 +2294,12 @@ function doImport() {
     const it = imp.items[+cb.dataset.i]; const lang = importLang(it, mode), step = importStep(it) || null;
     const ex = findLoose({ ...it, lang });
     if (ex) {
-      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && step) || ex.step || step };
+      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), lex: ex.lex ?? it.lex ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio), step: (over && step) || ex.step || step, series: ex.series || it.series || null };
       if (upd.step !== (ex.step || null)) stepped++;
-      if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'lex', 'audio', 'step'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
+      if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'lex', 'audio', 'step', 'series'].some(k => (upd[k] ?? null) !== (ex[k] ?? null))) store.put('books', upd); continue; }
       store.put('books', { ...upd, owned: true });
     }
-    else store.put('books', { id: it.isbn || 'm-' + uid(), isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: it.pages || null, ar: lang === 'en' ? it.ar ?? null : null, lex: lang === 'en' ? it.lex ?? null : null, audio: lang === 'en' && !!it.audio, cover: '', lang, step, owned: true, createdAt: Date.now() });
+    else store.put('books', { id: it.isbn || 'm-' + uid(), isbn: it.isbn || '', title: it.title, authors: it.authors || '', publisher: it.publisher || '', pages: it.pages || null, ar: lang === 'en' ? it.ar ?? null : null, lex: lang === 'en' ? it.lex ?? null : null, audio: lang === 'en' && !!it.audio, cover: '', lang, step, series: it.series || null, owned: true, createdAt: Date.now() });
     if (!ex && step) stepped++;
     add++; langs[lang]++;
   }
@@ -2599,7 +2684,7 @@ document.addEventListener('click', async e => {
       if (ex) { openBook(ex.id, { scanned: true }); break; }
       fillLookup(isbn); break;
     }
-    case 'book': openBook(id, { kind: btn.dataset.kind }); break;
+    case 'book': openBook(id, { kind: btn.dataset.kind, who: btn.dataset.who }); break;
     case 'closeSheet': closeSheet(); break;
     case 'more': state.homeLimit += 60; renderHomeList(); break;
     case 'homeMode': state.homeMode = btn.dataset.v; render(); break;
@@ -2635,7 +2720,7 @@ document.addEventListener('click', async e => {
       toast(`${state.profiles.get(who)?.name}님 빌릴 책에 넣었어요`); break;
     }
     case 'pickProfile': pickProfileSheet(); break;
-    case 'setProfile': state.current = id; LS.set('bf-current', id); closeSheet(); render(); break;
+    case 'setProfile': state.current = id; state.lib.who = ''; LS.set('bf-current', id); closeSheet(); render(); break;
     case 'addProfile': openSheet(profileForm(null)); setTimeout(() => $('#pfName')?.focus(), 50); break;
     case 'editProfile': openSheet(profileForm(state.profiles.get(id))); break;
     case 'delProfile': {
@@ -2648,7 +2733,7 @@ document.addEventListener('click', async e => {
     // 책장
     case 'libTab': state.lib.tab = btn.dataset.v; render(); break;
     case 'libLang': state.lib.lang = btn.dataset.v; state.lib.step = 'all'; state.lib.limit = 100; render(); break;
-    case 'libFilter': state.lib.filter = btn.dataset.v; renderLibrary(); break;
+    case 'libFilter': state.lib.filter = btn.dataset.v; state.lib.limit = 100; renderShelfList(); break;
     case 'libMore': state.lib.limit += 100; renderShelfList(); break;
     case 'shelfScan': openScanner('shelf'); break;
     case 'shelfAdd': openNewBook('', 'shelf'); break;
@@ -2738,15 +2823,23 @@ document.addEventListener('click', async e => {
     case 'drill': state.stats.period = btn.dataset.p; state.stats.anchor = btn.dataset.a; render(); scrollTo(0, 0); break;
     // 챌린지
     case 'goCh': state.view = 'stats'; state.stats.tab = 'ch'; render(); scrollTo(0, 0); break;
-    case 'chAdd': openSheet(challengeForm(null)); syncChForm(); setTimeout(() => $('#chName')?.focus(), 50); break;
+    case 'chAdd': openChallenge(null); setTimeout(() => $('#chName')?.focus(), 50); break;
     case 'chPreset': {
-      openSheet(challengeForm(null)); const d = btn.dataset;
+      openChallenge(null); const d = btn.dataset;
       $('#chName').value = d.l; setRadio('chUnit', d.u); setRadio('chMetric', d.m); $('#chTarget').value = d.n;
       if (d.l.includes('영상')) setRadio('chType', 'video'); else if (d.l.includes('영어')) setRadio('chType', 'en');
       if (d.u === 'custom') $('#chEnd').focus();
       syncChForm(); break;
     }
-    case 'chEdit': openSheet(challengeForm(state.challenges.get(id))); syncChForm(); break;
+    case 'chEdit': openChallenge(state.challenges.get(id)); break;
+    case 'shelfCh': { // 책장에서 보고 있던 책장·단계·사람 그대로
+      const L = state.lib, on = !btn.dataset.all, step = on && L.step !== 'all' ? [L.step] : [];
+      openChallenge({ shelf: true, type: on ? L.lang : 'all', steps: step, target: 3, name: step[0] ? `${step[0]} 안 읽은 책 읽기` : '안 읽은 우리집 책 읽기',
+        profileIds: on && L.who === 'all' ? profilesSorted().map(p => p.id) : [(on && L.who) || state.current] });
+      break;
+    }
+    case 'chAllLeft': $('#chTarget').value = btn.dataset.n; syncChShelf(); break;
+    case 'chBooks': openChBooks(state.challenges.get(id), btn.dataset.pid, +btn.dataset.n || 100); break;
     case 'chDel': {
       const c = state.challenges.get(id);
       if (c && confirm(`'${c.name}' 챌린지를 지울까요?${c.claims?.length ? ` 이미 받은 보상 ${c.claims.length}번은 「받은 보상」에 남아요.` : ''} 읽은 기록은 그대로 남아요.`)) {
@@ -2857,7 +2950,7 @@ function onSubmit(f) {
     if (rawIsbn && !isbn) { toast('ISBN 번호를 확인해 주세요 (13자리)'); return; }
     const lang = radioVal('nbLang') || detectLang(title);
     const owned = $('#nbOwned').checked;
-    const fields = { title, authors: $('#nbAuthors').value.trim(), publisher: $('#nbPub').value.trim(), pages: num($('#nbTotal').value), cover: $('#nbCover').value, lang, owned, needsInfo: false, step: normStep($('#nbStep').value) || null,
+    const fields = { title, authors: $('#nbAuthors').value.trim(), publisher: $('#nbPub').value.trim(), pages: num($('#nbTotal').value), cover: $('#nbCover').value, lang, owned, needsInfo: false, step: normStep($('#nbStep').value) || null, series: normSeries($('#nbSeries').value) || null,
       ar: lang === 'en' ? normAR($('#nbAr').value) : null, audio: lang === 'en' && $('#nbAudio').checked };
     const lexIn = $('#nbLex').value.trim();
     if (lang === 'en' && lexIn && normLex(lexIn) == null) { toast('렉사일은 470L이나 BR100L처럼 적어 주세요'); $('#nbLex').focus(); return; }
@@ -2875,7 +2968,7 @@ function onSubmit(f) {
     let id;
     if (ex) {
       id = ex.id;
-      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: fields.lex ?? ex.lex ?? null, audio: !!(ex.audio || fields.audio), step: ex.step || fields.step, owned: ex.owned || owned });
+      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), lex: fields.lex ?? ex.lex ?? null, audio: !!(ex.audio || fields.audio), step: ex.step || fields.step, series: ex.series || fields.series, owned: ex.owned || owned });
     } else {
       id = isbn || 'm-' + uid();
       store.put('books', { id, isbn: isbn || '', ...fields, pubdate: $('#nbCoverBox')?.dataset.pub || '', createdAt: Date.now() });
@@ -2947,7 +3040,7 @@ function onSubmit(f) {
     if (end && end < start) { toast('끝나는 날이 시작일보다 빨라요'); return; }
     if (!ids.length) { toast('참여할 가족을 한 명 이상 골라 주세요'); return; }
     const old = state.challenges.get(f.dataset.id), reward = $('#chReward').value.trim();
-    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all', profileIds: ids, reward, rewardFrom: reward ? (old?.reward && old.rewardFrom) || today() : '' });
+    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, ...(radioVal('chKind') === 'shelf' ? { shelf: true, steps: chSteps, metric: 'books', type: radioVal('chLang') || 'all' } : { shelf: false, steps: [], metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all' }), profileIds: ids, reward, rewardFrom: reward ? (old?.reward && old.rewardFrom) || today() : '' });
     closeSheet(); state.view = 'stats'; state.stats.tab = 'ch'; render(); toast('챌린지를 저장했어요');
   }
   if (f.id === 'rwForm') {
@@ -2978,6 +3071,7 @@ document.addEventListener('input', e => {
   if (t.id === 'nbAr') { t.dataset.est = ''; $('#nbArMsg').textContent = ''; }
   if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
   if (/^(vf|ad|nb|er)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
+  if (t.id === 'chTarget' && radioVal('chKind') === 'shelf') syncChShelf();
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
   if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : null); }
 });
@@ -2993,11 +3087,13 @@ document.addEventListener('change', async e => {
   if (t.name === 'erKind') { const l = document.querySelector('[data-for="erStatus-reading"]'); if (l) l.textContent = t.value === 'listen' ? '듣는 중' : '읽는 중'; }
   if (t.name === 'wfSel') wfPick(t.value);
   if (t.id === 'libAudio') { state.lib.audio = t.value; state.lib.limit = 100; renderShelfList(); }
+  if (t.id === 'libWho') { state.lib.who = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.id === 'libStep') { state.lib.step = t.value; state.lib.limit = 100; renderShelfList(); }
   if (t.id === 'libSort') { state.lib.sort = t.value; LS.set('bf-libsort', t.value); state.lib.limit = 100; renderShelfList(); }
   if (t.name === 'nbLang') { if ($('#nbKindBox')) $('#nbKindBox').hidden = t.value !== 'en'; if ($('#enBox')) $('#enBox').hidden = t.value !== 'en'; updateSameBox(); prefillRec('nb', null); }
   if (t.id === 'nbRec') $('#recFields').hidden = !t.checked;
-  if (t.name === 'chUnit') syncChForm();
+  if (['chUnit', 'chKind', 'chLang', 'chWho'].includes(t.name) || t.id === 'chStart' || t.id === 'chEnd') syncChForm();
+  if (t.name === 'chStep') { chSteps = $$('[name=chStep]:checked').map(x => x.value); syncChShelf(); }
   // 챌린지·보상: 영어영상에는 '권·쪽'이 없으므로 서로 맞춰 줌
   const goal = /^(ch|rw)(Type|Metric)$/.exec(t.name || '');
   if (goal) {

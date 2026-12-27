@@ -570,3 +570,16 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .stepbox li input{margin:0;min-height:44px}
 .imlist small.ist{color:var(--violet);font-weight:700}
 .imlist small.ist:empty{display:none}
+
+/* ===== v4.12 시리즈 · 안 읽은 책 챌린지 ===== */
+.series{color:var(--violet)!important;font-weight:700}
+.ghost.full.shch{margin-top:8px}
+#shelfList .chips{margin-top:4px}
+#shelfList .chips button{padding:0 9px;font-size:14px}
+.chtop>.ghost{flex:none}
+#chForm [hidden]{display:none}
+#chUnitBooks{margin-top:6px;font-size:18px}
+.pchecks .check small{color:var(--mute);font-weight:500}
+.pchecks .note{flex-basis:100%;margin:2px 0 0}
+.chleft{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:15px}
+.chleft span:nth-child(2){flex:1;min-width:0}
