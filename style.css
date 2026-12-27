@@ -614,3 +614,15 @@ small.same{display:block;color:var(--sun-ink);font-weight:700;margin-top:4px}
 .mgsum dd{margin:0;min-width:0;overflow-wrap:anywhere;font-weight:600}
 .mgwarn{margin:8px 0 0;padding-left:20px;font-size:14px;color:var(--sun-ink)}
 .mgwarn li{margin-top:6px}
+
+/* 그동안 읽은 책 넣기 */
+.addrow .all{grid-column:1/-1}
+#riBody .stepbox p{margin:8px 0 0}
+#riBody .stepbox p small{display:block;color:var(--mute);font-size:13px}
+.stepbox li select{margin:0;min-height:44px;min-width:0;width:100%}
+.stepbox .riask li{border-top:1px solid var(--line);padding:10px 0}
+.stepbox .riask small{color:var(--mute);margin-left:6px}
+.stepbox .riask select{margin-top:6px}
+.imlist small.ris{color:var(--blue);font-weight:600}
+.imlist small.ris.no{color:var(--mute);font-weight:400}
+.imlist small:empty{display:none}
