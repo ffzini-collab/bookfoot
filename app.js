@@ -85,7 +85,7 @@ const bookSub = b => [b?.authors, b?.publisher].filter(Boolean).join(' · ');
 // 영어책 레벨: AR 지수(0.0~13.9)
 const normAR = v => { const n = parseFloat(String(v ?? '').replace(/^\s*ar\s*/i, '')); return Number.isFinite(n) && n >= 0 && n < 20 ? Math.round(n * 10) / 10 : null; };
 const audioTag = b => bookLang(b) !== 'en' ? '' : (b?.audio ? '<span class="tag au">음원 있음</span>' : (b?.owned ? '<span class="tag au no">음원 없음</span>' : ''));
-const lvTags = b => bookLang(b) !== 'en' ? '' : `${b?.ar != null && b.ar !== '' ? `<span class="tag lv">AR ${esc(b.ar)}</span>` : ''}${audioTag(b)}`;
+const lvTags = b => bookLang(b) !== 'en' ? '' : `${b?.ar != null && b.ar !== '' ? `<span class="tag lv">AR ${b.arEst ? '약 ' : ''}${esc(b.ar)}</span>` : ''}${audioTag(b)}`;
 const yes = v => /^(y|yes|o|○|◯|●|v|✓|✔|있음|있어요|보유|유|true|1|cd|mp3)$/i.test(String(v ?? '').trim());
 
 const LS = {
@@ -103,8 +103,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.8';
-const BUILD = 'bookfoot-v12'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.9';
+const BUILD = 'bookfoot-v13'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -277,8 +277,50 @@ function toIsbn13(raw) {
   return null;
 }
 
+// 렉사일(Lexile) 지수 → AR 지수 환산표. 25L부터 25씩 올라가요. 환산값이라 실제 AR과 조금 다를 수 있어요(추정).
+const LEX_AR = [1.1, 1.1, 1.2, 1.2, 1.3, 1.3, 1.4, 1.5, 1.6, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.5, 2.6, 2.7, 2.9, 3.0, 3.2, 3.3, 3.5, 3.7,
+  3.9, 4.1, 4.3, 4.5, 4.7, 5.0, 5.2, 5.5, 5.8, 6.0, 6.4, 6.7, 7.0, 7.4, 7.8, 8.2, 8.6, 9.0, 9.5, 10.0, 10.5, 11.0, 11.6, 12.2, 12.8, 13.5];
+function lexToAR(v) {
+  const a = (Array.isArray(v) ? v : [v]).map(x => parseInt(x, 10)).filter(n => n > 0 && n <= 1300).sort((x, y) => x - y);
+  return a.length ? LEX_AR[Math.max(0, Math.round(a[a.length >> 1] / 25) - 1)] : null;
+}
+// Open Library: 키 없이 쓰는 공개 책 정보. 영어책 제목·저자·쪽수와 렉사일 지수를 받아요.
+async function openLib(q) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch('https://openlibrary.org/search.json?' + new URLSearchParams({
+      q, limit: 10, fields: 'title,subtitle,author_name,number_of_pages_median,cover_i,lexile,editions,editions.title,editions.publisher,editions.publish_date'
+    }), { signal: ctl.signal });
+    if (!r.ok) throw new Error('서버 응답 ' + r.status);
+    return (await r.json()).docs || [];
+  } finally { clearTimeout(t); }
+}
+const isKoIsbn = i => /^(97889|97911)/.test(i || '');
+async function openLibIsbn(isbn) {
+  const d = (await openLib('isbn:' + isbn))[0]; if (!d) return null;
+  const e = d.editions?.docs?.[0] || {};
+  return {
+    title: e.title || d.title, authors: (d.author_name || []).slice(0, 3).join(', '), publisher: [].concat(e.publisher || [])[0] || '',
+    cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '', pubdate: [].concat(e.publish_date || [])[0] || '',
+    pages: d.number_of_pages_median || null, ar: lexToAR(d.lexile)
+  };
+}
+// 추정 AR 찾기: ISBN으로 먼저, 없으면 제목과 저자로
+async function findAR(isbn, title, authors) {
+  if (isbn) { const b = await openLibIsbn(isbn); if (b?.ar != null) return b.ar; }
+  const norm = x => String(x || '').toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^a-z0-9]/g, '');
+  const clean = x => x.replace(/\([^)]*\)/g, ' ').replace(/[^\p{L}\p{N}' ]/gu, ' ').trim();
+  const t = clean(title || ''), a = clean((authors || '').split(/[,;·]/)[0]);
+  if (!t) return null;
+  // 제목이 같은 다른 책일 수 있어서 저자를 알 때만 제목으로 찾아요
+  if (!a) return null;
+  const hit = (await openLib(`title:"${t}" author:"${a}"`)).find(d => norm(d.title) === norm(title) && lexToAR(d.lexile) != null);
+  return hit ? lexToAR(hit.lexile) : null;
+}
+
 async function lookupIsbn(isbn) {
   let out = null;
+  const olP = isKoIsbn(isbn) ? null : openLibIsbn(isbn).catch(() => null);
   if (CFG.kakaoRestKey) {
     try {
       const r = await fetch(`https://dapi.kakao.com/v3/search/book?target=isbn&query=${isbn}`,
@@ -302,6 +344,12 @@ async function lookupIsbn(isbn) {
       }
     }
   } catch { }
+  const ol = await olP;
+  if (ol) {
+    if (!out) out = ol;
+    else for (const k of ['authors', 'publisher', 'cover', 'pubdate', 'pages']) out[k] = out[k] || ol[k];
+    out.ar = ol.ar;
+  }
   return out;
 }
 
@@ -1754,6 +1802,9 @@ function prefillHintOnly(pfx, bookId) {
   prefillRec(pfx, bookId); $('#' + pfx + 'From').value = f; $('#' + pfx + 'To').value = t;
 }
 
+const AR_EST_MSG = '렉사일 지수로 계산한 추정값이에요. 정확한 지수를 알면 고쳐 주세요.';
+function fillAR(v) { const i = $('#nbAr'); i.value = v; i.dataset.est = 1; $('#nbArMsg').textContent = AR_EST_MSG; }
+
 /* new / edit book form. ctx: record(읽은 기록) | shelf(책장) */
 function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
   const isNew = mode === 'new';
@@ -1779,7 +1830,10 @@ function bookForm({ mode, b = {}, status = '', ctx = 'record' }) {
       <div><label>구분</label>${radios('nbLang', [['ko', '한글'], ['en', '영어']], lang)}</div>
     </div>
     <div id="enBox" class="two"${lang === 'en' ? '' : ' hidden'}>
-      <label>AR 지수<input id="nbAr" type="number" inputmode="decimal" step="0.1" min="0" max="19.9" value="${esc(b.ar ?? '')}" placeholder="예: 2.5"></label>
+      <label>AR 지수<input id="nbAr" type="number" inputmode="decimal" step="0.1" min="0" max="19.9" value="${esc(b.ar ?? '')}" data-est="${b.arEst ? 1 : ''}" placeholder="예: 2.5"></label>
+      <button type="button" class="ghost arfind" data-act="arFind">AR 자동 찾기</button>
+      <p id="nbArMsg" class="note" role="status">${b.arEst ? AR_EST_MSG : ''}</p>
+      <p class="note"><button type="button" class="linkb" data-act="arSite">AR BookFinder에서 정확한 지수 확인</button> (제목을 복사하고 열어요)</p>
       <label class="check au"><input type="checkbox" id="nbAudio"${b.audio ? ' checked' : ''}>음원(CD·MP3·세이펜 등) 있어요</label>
     </div>
     <input type="hidden" id="nbCover" value="${esc(b.cover || '')}">
@@ -1810,6 +1864,13 @@ function updateSameBox() {
     <label class="check"><input type="radio" name="nbSame" value="new"${sel === 'new' ? ' checked' : ''}><span>다른 책이에요 (새로 등록)</span></label></div>`;
 }
 
+// 이미 있는 책과 합칠 때: 직접 적은 AR이 추정값보다 먼저
+function pickAR(ex, it) {
+  const has = b => b.ar != null && b.ar !== '';
+  const b = has(it) && !(it.arEst && has(ex)) ? it : ex;
+  return { ar: has(b) ? b.ar : null, arEst: has(b) && !!b.arEst };
+}
+
 async function openNewBook(isbn = '', ctx = 'record') {
   openSheet(bookForm({ mode: 'new', b: { isbn }, status: isbn ? '책 정보를 찾는 중…' : '', ctx }));
   prefillRec('nb', null);
@@ -1829,6 +1890,12 @@ async function fillLookup(isbn) {
   $('#nbCoverBox').dataset.pub = info.pubdate || '';
   setRadio('nbLang', detectLang(info.title));
   $('#nbStatus').textContent = '책 정보를 찾았어요. 맞는지 확인해 주세요.' + (info.pages ? '' : ' 전체 쪽수는 직접 적어 주세요.');
+  // 직접 적은 AR은 그대로 두고, 비어 있거나 앞서 자동으로 채운 값만 바꿔요
+  const ar = $('#nbAr');
+  if (!ar.value || ar.dataset.est) {
+    if (info.ar != null) fillAR(info.ar);
+    else { ar.value = ''; ar.dataset.est = ''; $('#nbArMsg').textContent = detectLang(info.title) === 'en' ? 'AR을 자동으로 못 찾았어요. 아래에서 확인해 직접 적어 주세요.' : ''; }
+  }
   updateSameBox(); prefillRec('nb', null);
 }
 
@@ -2052,7 +2119,7 @@ function doImport() {
     const it = imp.items[+cb.dataset.i]; const lang = importLang(it, mode);
     const ex = findLoose({ ...it, lang });
     if (ex) {
-      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ar: ex.ar ?? it.ar ?? null, audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio) };
+      const upd = { ...ex, authors: ex.authors || it.authors, publisher: ex.publisher || it.publisher, pages: ex.pages || it.pages || null, ...(ex.arEst ? pickAR(ex, it) : { ar: ex.ar ?? it.ar ?? null }), audio: it.audio == null ? !!ex.audio : !!(ex.audio || it.audio) };
       if (ex.owned) { skip++; if (['authors', 'publisher', 'pages', 'ar', 'audio'].some(k => upd[k] !== ex[k])) store.put('books', upd); continue; }
       store.put('books', { ...upd, owned: true });
     }
@@ -2330,10 +2397,10 @@ async function shelfAddIsbn(isbn) {
   const info = await lookupIsbn(isbn);
   const lang = info?.title ? detectLang(info.title) : state.lib.lang;
   const same = info?.title && findLoose({ title: info.title, authors: info.authors, publisher: info.publisher, lang }, true);
-  if (same) store.put('books', { ...same, isbn, owned: true, authors: same.authors || info.authors, publisher: same.publisher || info.publisher, pages: same.pages || info.pages || null, cover: same.cover || info.cover || '' });
+  if (same) store.put('books', { ...same, isbn, owned: true, authors: same.authors || info.authors, publisher: same.publisher || info.publisher, pages: same.pages || info.pages || null, cover: same.cover || info.cover || '', ...(lang === 'en' ? pickAR(same, { ar: info.ar, arEst: true }) : {}) });
   else store.put('books', {
     id: isbn, isbn, title: info?.title || `제목 없음 (ISBN ${isbn})`, authors: info?.authors || '', publisher: info?.publisher || '', pages: info?.pages || null,
-    cover: info?.cover || '', pubdate: info?.pubdate || '', lang, owned: true, needsInfo: !info, createdAt: Date.now()
+    cover: info?.cover || '', pubdate: info?.pubdate || '', lang, ar: lang === 'en' ? info?.ar ?? null : null, arEst: lang === 'en' && info?.ar != null, owned: true, needsInfo: !info, createdAt: Date.now()
   });
   scan.added++;
   msg(info ? `담았어요 (${scan.added}권째): ${info.title}` : `정보를 못 찾아 번호로 담았어요 (${scan.added}권째). 나중에 제목을 고쳐 주세요.`);
@@ -2414,6 +2481,20 @@ document.addEventListener('click', async e => {
     case 'calToday': state.cal = { month: today().slice(0, 7), sel: today() }; renderHomeList(); break;
     case 'dayBook': state.presetDate = state.cal.sel; openNewBook('', 'record'); break;
     case 'dayVideo': state.presetDate = state.cal.sel; openVideo(null); break;
+    case 'arFind': {
+      const f = $('#bookForm'), msg = $('#nbArMsg'); btn.disabled = true; msg.textContent = 'AR을 찾는 중…';
+      let v = null, err = false;
+      try { v = await findAR(toIsbn13($('#nbIsbn').value), $('#nbTitle').value.trim(), $('#nbAuthors').value.trim()); } catch { err = true; }
+      if ($('#bookForm') !== f) break;
+      btn.disabled = false;
+      if (v != null && $('#nbAr').value && !$('#nbAr').dataset.est) msg.textContent = `추정 AR은 ${v}예요. 직접 적은 값은 그대로 뒀어요.`;
+      else if (v != null) fillAR(v);
+      else msg.textContent = err ? 'AR을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.' : 'AR을 자동으로 못 찾았어요. 아래에서 확인해 직접 적어 주세요.';
+      break;
+    }
+    case 'arSite':
+      navigator.clipboard?.writeText($('#nbTitle').value.trim()).catch(() => { });
+      window.open('https://www.arbookfind.com/', '_blank', 'noopener'); break;
     case 'lookup': {
       const isbn = toIsbn13($('#nbIsbn').value);
       if (!isbn) { toast('ISBN 13자리(또는 10자리)를 확인해 주세요'); break; }
@@ -2682,6 +2763,7 @@ function onSubmit(f) {
     const owned = $('#nbOwned').checked;
     const fields = { title, authors: $('#nbAuthors').value.trim(), publisher: $('#nbPub').value.trim(), pages: num($('#nbTotal').value), cover: $('#nbCover').value, lang, owned, needsInfo: false,
       ar: lang === 'en' ? normAR($('#nbAr').value) : null, audio: lang === 'en' && $('#nbAudio').checked };
+    fields.arEst = fields.ar != null && !!$('#nbAr').dataset.est;
     if (f.dataset.mode === 'edit') {
       const b = state.books.get(f.dataset.id); if (!b) return;
       store.put('books', { ...b, ...fields, isbn: b.isbn || isbn || '' }); openBook(b.id); render(); toast('저장했어요'); return;
@@ -2694,7 +2776,7 @@ function onSubmit(f) {
     let id;
     if (ex) {
       id = ex.id;
-      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ar: fields.ar ?? ex.ar ?? null, audio: !!(ex.audio || fields.audio), owned: ex.owned || owned });
+      store.put('books', { ...ex, cover: fields.cover || ex.cover || '', isbn: ex.isbn || isbn || '', authors: ex.authors || fields.authors, publisher: ex.publisher || fields.publisher, pages: ex.pages || fields.pages, ...pickAR(ex, fields), audio: !!(ex.audio || fields.audio), owned: ex.owned || owned });
     } else {
       id = isbn || 'm-' + uid();
       store.put('books', { id, isbn: isbn || '', ...fields, pubdate: $('#nbCoverBox')?.dataset.pub || '', createdAt: Date.now() });
@@ -2793,6 +2875,7 @@ document.addEventListener('input', e => {
   if (t.id === 'lq') { state.lib.q = t.value; state.lib.limit = 100; renderShelfList(); }
   if (['nbTitle', 'nbAuthors', 'nbPub', 'nbIsbn'].includes(t.id)) { clearTimeout(sameT); sameT = setTimeout(updateSameBox, 250); }
   if (/^(ad|nb|er)(From|To)$/.test(t.id)) sumRec(t.id.slice(0, 2));
+  if (t.id === 'nbAr') { t.dataset.est = ''; $('#nbArMsg').textContent = ''; }
   if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
   if (/^(vf|ad|nb|er)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
