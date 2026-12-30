@@ -2,7 +2,7 @@
 // 데이터
 //   profiles   : 프로필 { id, name, color, rewards: { [보상id]: 보상 } }
 //                보상 = { id, text, target, metric, type, repeat:'once'|'every', start, claims:[{ id, date, text }],
-//                         ms(누적 단계 보상: start 없이 처음부터 셈), skip(만들 때 이미 지난 횟수), off(목록에서 지움. 받은 내역만 남김), src(지운 챌린지 이름) }
+//                         ms(누적 단계 보상: start 없이 처음부터 셈), skip(만들 때 이미 지난 횟수), fix(한글책·영어책으로 나누기 전의 쪽수 보상: 그때까지 달성한 횟수에서 멈춤), off(목록에서 지움. 받은 내역만 남김), src(지운 챌린지 이름) }
 //                (프로필 안에 넣어서 Firestore 규칙을 바꾸지 않아도 가족끼리 동기화돼요)
 //   books      : 책 { id, isbn, title, authors, publisher, pages(전체 쪽수), cover, lang:'ko'|'en', owned }
 //                같은 제목이라도 저자·출판사가 다르면 다른 책
@@ -16,6 +16,7 @@
 //                areas[](찾은 지역), libs:[{ code, name, area, call, room, home }](소장 도서관), libCode, libName, callNo, room(고른 도서관) }
 //   challenges : 독서 챌린지 { name, unit:'day'|'week'|'month'|'quarter'|'custom', start, end,
 //                              metric:'books'|'pages', target, type:'all'|'ko'|'en'|'listen', profileIds[],
+//                              shelf·steps[](우리집 책 챌린지와 고른 단계), shelfAll(읽은 책까지 모두),
 //                              reward(달성 보상), rewardFrom, claims:[{ id, pid, key(기간 시작일), date, text }] }
 
 const CFG = window.APP_CONFIG || {};
@@ -122,8 +123,8 @@ function loadScript(src) {
 }
 
 /* ---------- 새 버전 확인 ---------- */
-const APP_VER = '4.16';
-const BUILD = 'bookfoot-v20'; // sw.js의 V와 똑같이 맞춰요
+const APP_VER = '4.17';
+const BUILD = 'bookfoot-v21'; // sw.js의 V와 똑같이 맞춰요
 const CHECK_GAP = 60e3; // 너무 자주 묻지 않게 1분에 한 번까지만
 let checkedAt = Date.now();
 async function checkUpdate() {
@@ -356,13 +357,14 @@ async function connectCloud(family, { upload = false } = {}) {
     LS.del('bf-data');
   }
 
-  const got = new Set();
+  const got = new Set(), live = new Set(); // live: 서버에서 끝까지 받은 모음
   for (const col of COLS) {
     fsM.onSnapshot(fsM.collection(db, 'families', family, col), { includeMetadataChanges: true }, snap => {
       state[col] = store.unpack(col, snap.docs.map(d => [d.id, d.data()]));
       if (col === 'books' || col === 'reads') relink();
-      got.add(col);
+      got.add(col); live[snap.metadata.fromCache ? 'delete' : 'add'](col);
       if (got.size === COLS.length) state.loaded = true;
+      if (['profiles', 'books', 'reads'].every(c => live.has(c))) splitPages();
       ensureCurrent();
       setSync(snap.metadata.fromCache ? 'offline' : 'online');
       render();
@@ -1290,18 +1292,31 @@ function chRange(c, ref = today()) {
   return { a: c.start && a < c.start ? c.start : a, z: c.end && ymd(pi.end) > c.end ? c.end : ymd(pi.end) };
 }
 /* 안 읽은 우리집 책 챌린지: shelf=true, steps=고른 단계들(비어 있으면 모든 단계, ''는 단계 없는 책), type은 책 언어(all|ko|en).
-   책마다 '처음 완료한 날'에 한 번만 세므로, 전에 읽은 책을 다시 읽어도 더해지지 않음 */
+   책마다 '처음 완료한 날'에 한 번만 세므로, 전에 읽은 책을 다시 읽어도 더해지지 않음
+   shelfAll=true면 우리집 책장의 모든 책: 전에 읽은 책도 세고, 같은 책은 한 기간(그날·그 주·그 달…)에 한 번만 셈 */
 const inShelfCh = (c, b) => !!b.owned && (c.type === 'all' || bookLang(b) === c.type) && (!c.steps?.length || c.steps.includes(b.step || ''));
 function firstDone(pid) {
   const m = new Map();
   for (const r of state.reads.values()) if (r.profileId === pid && isBookDone(r) && !(m.get(r.bookId) <= r.date)) m.set(r.bookId, r.date);
   return m;
 }
-function chUnread(c, pid) { // 이 챌린지에서 아직 안 읽은 책
-  const done = firstDone(pid);
+function shelfAllRows(c, pid) { // 기간마다 완료한 책을 한 번씩: [책 id, 날짜]
+  const m = new Map();
+  for (const r of state.reads.values()) {
+    if (r.profileId !== pid || !isBookDone(r) || (c.start && r.date < c.start) || (c.end && r.date > c.end)) continue;
+    const b = state.books.get(r.bookId); if (!b || !inShelfCh(c, b)) continue;
+    const k = chKey(c, r.date) + '|' + b.id, x = m.get(k);
+    if (!x || r.date < x[1]) m.set(k, [b.id, r.date]);
+  }
+  return [...m.values()];
+}
+function chUnread(c, pid) { // 이 챌린지에서 아직 안 읽은 책 (shelfAll은 이번 기간에 안 읽은 책)
+  const { a, z } = c.shelfAll ? chRange(c) : {};
+  const done = c.shelfAll ? new Set(shelfAllRows(c, pid).filter(([, d]) => d >= a && d <= z).map(x => x[0])) : firstDone(pid);
   return [...state.books.values()].filter(b => inShelfCh(c, b) && !done.has(b.id));
 }
 function chRows(c, pid) { // 챌린지에 더해지는 [날짜, 값]
+  if (c.shelfAll) return shelfAllRows(c, pid).map(([, date]) => [date, 1]);
   if (c.shelf) return [...firstDone(pid)].filter(([id]) => { const b = state.books.get(id); return b && inShelfCh(c, b); }).map(([, date]) => [date, 1]);
   const out = [];
   for (const r of state.reads.values()) if (r.profileId === pid && (c.type === 'all' || typeOf(r) === c.type)) out.push([r.date, valueOf(r, c.metric)]);
@@ -1337,7 +1352,7 @@ function chPeriodText(c) {
   return c.unit === 'day' ? `오늘 ${fmtShort(t)}` : `${CH_PERIOD[c.unit]} ${fmtShort(a)} ~ ${fmtShort(z)} · ${daysBetween(t, z) + 1}일 남음`;
 }
 const stepLabel = s => s || '단계 없음';
-const chShelfText = c => ['안 읽은 우리집 책', c.type !== 'all' && LANG_LABEL[c.type], c.steps?.length && [...c.steps].sort(bySteps).map(stepLabel).join(', ')].filter(Boolean).join(' · ');
+const chShelfText = c => [c.shelfAll ? '우리집 책 모두' : '안 읽은 우리집 책', c.type !== 'all' && LANG_LABEL[c.type], c.steps?.length && [...c.steps].sort(bySteps).map(stepLabel).join(', ')].filter(Boolean).join(' · ');
 const chGoalText = c => `${c.unit === 'custom' ? '기간 동안' : CH_UNIT[c.unit]} ${c.target.toLocaleString()}${METRIC[c.metric].unit}${c.shelf ? ` · ${chShelfText(c)}` : c.type !== 'all' ? ` · ${TYPES[c.type].label}` : ''}`;
 
 function chProgressRow(c, p, full = true) {
@@ -1363,14 +1378,16 @@ function chProgressRow(c, p, full = true) {
   return `<div class="chp">${avatar(p)}<div class="chbar"><div class="pbar big${ok ? ' ok' : ''}"><i style="width:${pct}%"></i></div>${extra}${hist}</div>
     <b class="${ok ? 'okt' : ''}">${ok ? '달성 ' : ''}${v.toLocaleString()}<small>/${c.target.toLocaleString()}${METRIC[c.metric].unit}</small></b></div>`;
 }
-const chLeftBtn = (c, p) => { if (!c.shelf) return ''; const n = chUnread(c, p.id).length; return n ? `<button class="ghost full shch" data-act="chBooks" data-id="${esc(c.id)}" data-pid="${esc(p.id)}">${esc(p.name)} · 안 읽은 책 ${n}권 보기</button>` : `<p class="note">${esc(p.name)}님은 이 책들을 모두 읽었어요.</p>`; };
+const chLeftWord = c => !c.shelfAll ? '안 읽은 책' : c.unit === 'custom' ? '아직 안 읽은 책' : `${CH_PERIOD[c.unit]} 안 읽은 책`;
+const chLeftBtn = (c, p) => { if (!c.shelf) return ''; const n = chUnread(c, p.id).length; return n ? `<button class="ghost full shch" data-act="chBooks" data-id="${esc(c.id)}" data-pid="${esc(p.id)}">${esc(p.name)} · ${chLeftWord(c)} ${n}권 보기</button>` : `<p class="note">${esc(p.name)}님은 이 책들을 모두 읽었어요.</p>`; };
 // 챌린지에서 고를 수 있는 안 읽은 책 목록. 누르면 바로 기록할 수 있음
 function openChBooks(c, pid, limit = 100) {
   const c2 = shelfCounts(pid), p = state.profiles.get(pid); if (!c || !p) return;
-  const list = chUnread(c, pid).sort((a, b) => !c2[a.id] - !c2[b.id] || bySteps(a.step, b.step) || bySteps(a.series, b.series) || byTitle(a, b));
-  openSheet(`<h2>${esc(p.name)}님이 안 읽은 책 ${list.length}권</h2>
+  const st = b => shelfState(c2[b.id]), ord = { reading: 0, unread: 1, read: 2 }; // 읽는 중인 책 먼저, 전에 읽은 책은 뒤에
+  const list = chUnread(c, pid).sort((a, b) => ord[st(a)] - ord[st(b)] || bySteps(a.step, b.step) || bySteps(a.series, b.series) || byTitle(a, b));
+  openSheet(`<h2>${esc(p.name)}님이 ${chLeftWord(c)} ${list.length}권</h2>
     <p class="note">${esc(c.name)} · ${esc(chShelfText(c))}<br>책을 누르고 '완료'로 기록하면 챌린지에 1권이 더해져요.</p>
-    <ul class="list">${list.slice(0, limit).map(b => bookRow(b, c2[b.id] ? '<span class="badge">읽는 중</span>' : '', pid)).join('')}</ul>
+    <ul class="list">${list.slice(0, limit).map(b => bookRow(b, { reading: '<span class="badge">읽는 중</span>', read: '<span class="badge re">전에 읽음</span>', unread: '' }[st(b)], pid)).join('')}</ul>
     ${list.length > limit ? `<button class="more" data-act="chBooks" data-id="${esc(c.id)}" data-pid="${esc(pid)}" data-n="${limit + 100}">더 보기 (${list.length - limit}권 남음)</button>` : ''}
     <div class="btns"><button type="button" class="ghost" data-act="closeSheet">닫기</button></div>`);
 }
@@ -1415,7 +1432,7 @@ function challengeForm(c) {
   <form id="chForm" data-id="${esc(c.id || '')}">
     <label>이름 *<input id="chName" required maxlength="40" value="${esc(c.name)}" placeholder="예: 겨울방학 100권 읽기"></label>
     <label>어떤 챌린지인가요</label>
-    ${radios('chKind', [['read', '읽은 만큼'], ['shelf', '안 읽은 우리집 책']], c.shelf ? 'shelf' : 'read')}
+    ${radios('chKind', [['read', '읽은 만큼'], ['shelfAll', '우리집 책 모두'], ['shelf', '안 읽은 책']], c.shelfAll ? 'shelfAll' : c.shelf ? 'shelf' : 'read')}
     <label>기간</label>
     ${radios('chUnit', [['day', '매일'], ['week', '매주'], ['month', '매월'], ['quarter', '분기'], ['custom', '기간 지정']], c.unit)}
     <p class="note" id="chUnitNote"></p>
@@ -1430,7 +1447,7 @@ function challengeForm(c) {
     <label>무엇을</label>
     ${radios('chType', [['all', '전체'], ['ko', '한글책'], ['en', '영어책'], ['listen', '집중듣기'], ['video', '영어영상']], c.type)}</div>
     <div id="chShelfBox">
-      <p class="note">우리집 책장에 있는 책을 <b>처음으로 완료</b>하면 1권으로 세요. 전에 읽은 책을 다시 읽은 것은 세지 않아요. 영어책은 읽기와 집중듣기 중 하나만 완료해도 돼요.</p>
+      <p class="note" id="chShelfNote"></p>
       <label>어느 책장</label>
       ${radios('chLang', [['all', '전체'], ['ko', '한글책'], ['en', '영어책']], c.shelf ? c.type : 'all')}
       <label>우리집 단계</label>
@@ -1450,7 +1467,9 @@ function syncChForm() {
   $('#chUnitNote').textContent = u === 'custom' ? '방학처럼 시작일과 끝나는 날을 정해요. 그 기간 전체의 목표예요.'
     : `${CH_UNIT[u]} 새로 시작해요. 끝나는 날은 비워 두면 계속 이어져요.`;
   $('#chEnd').required = u === 'custom';
-  const shelf = radioVal('chKind') === 'shelf';
+  const kind = radioVal('chKind'), shelf = kind !== 'read';
+  $('#chShelfNote').innerHTML = (kind === 'shelfAll' ? `우리집 책장에 있는 책을 완료하면 1권으로 세요. <b>전에 읽은 책을 다시 읽어도</b> 세고, 같은 책은 ${u === 'custom' ? '챌린지 기간에' : { day: '하루에', week: '한 주에', month: '한 달에', quarter: '한 분기에' }[u]} 한 번만 세요.`
+    : '우리집 책장에 있는 책을 <b>처음으로 완료</b>하면 1권으로 세요. 전에 읽은 책을 다시 읽은 것은 세지 않아요.') + ' 영어책은 읽기와 집중듣기 중 하나만 완료해도 돼요.';
   $('#chShelfBox').hidden = $('#chUnitBooks').hidden = !shelf; $('#chReadBox').hidden = $('#chMetricBox').hidden = shelf;
   if (shelf) syncChShelf();
   $('#chRewardNote').textContent = u === 'custom' ? '기간 안에 목표를 채우면 참여한 사람마다 한 번 받아요.' : `${CH_UNIT[u]} 목표를 채울 때마다 참여한 사람마다 한 번씩 받아요.`;
@@ -1467,6 +1486,12 @@ function syncChShelf() { // 고를 수 있는 단계와, 사람마다 안 읽은
     + '<p class="note">여러 단계를 함께 고를 수 있어요. 하나도 안 고르면 모든 단계예요.</p>'
     : '<p class="note">단계를 적은 책이 아직 없어요. 책 정보에 「우리집 단계」를 적으면 여기서 고를 수 있어요.</p>';
   const c = { shelf: true, type, steps: chSteps }, target = num($('#chTarget').value) || 0;
+  if (radioVal('chKind') === 'shelfAll') { // 전에 읽은 책도 세므로 사람마다 다르지 않음
+    const n = [...state.books.values()].filter(b => inShelfCh(c, b)).length;
+    $('#chLeft').innerHTML = `<div class="chleft"><span>고른 책 <b>${n}권</b></span><span></span>${n && custom ? `<button type="button" class="ghost sm" data-act="chAllLeft" data-n="${n}">${n}권 모두 읽기</button>` : ''}</div>`
+      + (n < target ? '<p class="note warn">고른 책이 목표보다 적어요. 목표를 줄이거나 단계를 더 골라 주세요.</p>' : '');
+    return;
+  }
   const rows = $$('[name=chWho]:checked').map(x => state.profiles.get(x.value)).filter(Boolean).map(p => {
     const left = chUnread(c, p.id).length; // 기간 지정이면 시작일 뒤에 이미 읽은 책도 목표에 들어감
     return { p, left, max: left + (custom ? chValue(c, p.id, start, $('#chEnd').value || '9999-12-31') : 0) };
@@ -1479,35 +1504,62 @@ function syncChShelf() { // 고를 수 있는 단계와, 사람마다 안 읽은
 /* ---------- 보상 (프로필별, 독서량이 목표에 닿으면 받기) ---------- */
 const GIFT = '<svg class="gift" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18v4H3zM5 12v9h14v-9M12 8v13"/><path d="M12 8C9 8 7 6.8 7 5a2 2 0 0 1 2-2c2 0 3 2.5 3 5zM12 8c3 0 5-1.2 5-3a2 2 0 0 0-2-2c-2 0-3 2.5-3 5z"/></svg>';
 const rewardsOf = p => Object.values(p?.rewards || {}).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-const rwAmount = (rw, r) => r && r.date >= rw.start && (rw.type === 'all' || typeOf(r) === rw.type) ? valueOf(r, rw.metric) : 0;
+// 보상 종류 'eng'은 영어책 전체(읽기와 집중듣기). 누적 쪽수 보상에서만 씀
+const typeHit = (type, r) => type === 'all' || (type === 'eng' ? ['en', 'listen'].includes(typeOf(r)) : typeOf(r) === type);
+const rwAmount = (rw, r) => r && r.date >= rw.start && typeHit(rw.type, r) ? valueOf(r, rw.metric) : 0;
 const rwEarned = (rw, v) => rw.repeat === 'every' ? Math.floor(v / rw.target) : (v >= rw.target ? 1 : 0);
 // 지금 상태: got(받은 횟수) · wait(받을 수 있는 횟수) · have(다음 보상까지 채운 양) · over(한 번짜리를 이미 받음)
 function rwState(rw, pid) {
   let v = 0; for (const r of state.reads.values()) if (r.profileId === pid) v += rwAmount(rw, r);
-  const got = (rw.claims || []).length, used = got + (rw.skip || 0), earned = rwEarned(rw, v);
-  const wait = rw.off ? 0 : Math.max(0, earned - used), over = !!rw.off || (rw.repeat !== 'every' && got > 0);
+  const got = (rw.claims || []).length, used = got + (rw.skip || 0), old = rw.fix != null, earned = old ? rw.fix : rwEarned(rw, v);
+  const wait = rw.off ? 0 : Math.max(0, earned - used), over = !!rw.off || (old ? !wait : rw.repeat !== 'every' && used > 0);
   const base = rw.repeat === 'every' ? Math.max(earned, used) * rw.target : 0;
   return { v, got, wait, over, have: Math.max(0, v - base) };
 }
-const rwGoalText = rw => rw.src ? `챌린지 '${rw.src}'` : rw.ms ? `누적 ${fmtStep(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 달성'}` : `${rw.type === 'all' ? '모든 기록' : TYPES[rw.type].label} · ${fmtVal(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 채우면 한 번'} · ${fmtShort(rw.start)}부터`;
+const rwGoalText = rw => rw.src ? `챌린지 '${rw.src}'` : rw.ms ? `${rwLang(rw)}누적 ${fmtStep(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 달성'}` : `${rw.type === 'all' ? '모든 기록' : TYPES[rw.type].label} · ${fmtVal(rw.target, rw.metric)}${rw.repeat === 'every' ? '마다' : ' 채우면 한 번'} · ${fmtShort(rw.start)}부터`;
 function saveReward(pid, rw) {
   const p = state.profiles.get(pid); if (!p) return;
   store.put('profiles', { ...p, rewards: { ...(p.rewards || {}), [rw.id]: rw } });
 }
-/* 누적 단계 보상: 1만 쪽 · 100권 단위 (처음 기록부터 모두 더함) */
+/* 누적 단계 보상: 한글책 1만 쪽 · 영어책 1만 쪽 · 100권 단위 (처음 기록부터 모두 더함) */
+const PAGE_STEPS = [1, 2, 3, 5, 10, 20, 30, 50].map(n => n * 10000);
 const MS = {
-  pages: { unit: 10000, label: '누적 쪽수', steps: [1, 2, 3, 5, 10, 20, 30, 50].map(n => n * 10000) },
-  books: { unit: 100, label: '누적 권수', steps: [100, 200, 300, 500, 1000, 2000, 3000] }
+  'pages-ko': { metric: 'pages', type: 'ko', lang: '한글책', unit: 10000, label: '한글책 누적 쪽수', steps: PAGE_STEPS },
+  'pages-en': { metric: 'pages', type: 'eng', lang: '영어책', unit: 10000, label: '영어책 누적 쪽수', steps: PAGE_STEPS },
+  books: { metric: 'books', type: 'all', lang: '', unit: 100, label: '누적 권수', steps: [100, 200, 300, 500, 1000, 2000, 3000] }
 };
+const msKey = rw => Object.keys(MS).find(k => MS[k].metric === rw.metric && MS[k].type === rw.type); // 나누기 전의 쪽수 보상은 없음
+const rwLang = rw => { const l = rw.ms && MS[msKey(rw)]?.lang; return l ? l + ' ' : ''; };
 const fmtStep = (n, m) => m === 'pages' && n % 10000 === 0 ? `${(n / 10000).toLocaleString()}만 쪽` : `${n.toLocaleString()}${METRIC[m].unit}`;
 const msId = (m, at) => `ms-${m}-${at}`;
-const totalOf = (pid, m) => { let v = 0; for (const r of state.reads.values()) if (r.profileId === pid) v += valueOf(r, m); return v; };
-const msOf = (p, m) => rewardsOf(p).filter(rw => rw.ms && rw.metric === m && !rw.off).sort((a, b) => (b.repeat === 'every') - (a.repeat === 'every') || a.target - b.target);
-function msTrack(p, m) {
-  const M = MS[m], v = totalOf(p.id, m), next = (Math.floor(v / M.unit) + 1) * M.unit, list = msOf(p, m);
+const totalOf = (pid, m, type = 'all') => { let v = 0; for (const r of state.reads.values()) if (r.profileId === pid && typeHit(type, r)) v += valueOf(r, m); return v; };
+const msTotal = (pid, k) => totalOf(pid, MS[k].metric, MS[k].type);
+const msOf = (p, k) => rewardsOf(p).filter(rw => rw.ms && msKey(rw) === k && !rw.off).sort((a, b) => (b.repeat === 'every') - (a.repeat === 'every') || a.target - b.target);
+/* v4.16까지는 한글책과 영어책 쪽수를 합쳐 1만 쪽마다 보상을 줬음. 적어 둔 보상을 한글책용·영어책용으로 나눔
+   - 예전 보상은 그때까지 달성한 횟수(fix)에서 멈춤: 받은 내역과 아직 안 받은 보상은 그대로 남음
+   - 새 보상은 이미 지난 1만 쪽은 건너뛰고(skip) 다음 1만 쪽부터. 합쳐서 이미 달성한 '한 번만' 단계는 다시 만들지 않음
+   기록이 다 들어온 뒤에만 불러야 함 (덜 들어오면 지난 횟수를 적게 셈) */
+function splitPages() {
+  for (const p of state.profiles.values()) {
+    const olds = rewardsOf(p).filter(rw => rw.ms && rw.metric === 'pages' && rw.type === 'all' && rw.fix == null && !rw.off);
+    if (!olds.length) continue;
+    const rewards = { ...p.rewards }, all = totalOf(p.id, 'pages');
+    for (const rw of olds) {
+      const fix = rwEarned(rw, all), every = rw.repeat === 'every';
+      rewards[rw.id] = { ...rw, fix };
+      if (every || !fix) for (const k of ['pages-ko', 'pages-en']) {
+        const id = msId(k, every ? 'every' : rw.target);
+        rewards[id] ||= { id, ms: true, metric: 'pages', type: MS[k].type, target: rw.target, repeat: rw.repeat, text: rw.text, start: '', claims: [], createdAt: rw.createdAt || 0, skip: every ? rwEarned(rw, msTotal(p.id, k)) : 0 };
+      }
+    }
+    store.put('profiles', { ...p, rewards });
+  }
+}
+function msTrack(p, k) {
+  const M = MS[k], m = M.metric, v = msTotal(p.id, k), next = (Math.floor(v / M.unit) + 1) * M.unit, list = msOf(p, k);
   const soon = list.filter(rw => rw.repeat === 'every' || rw.target > v);
   return `<div class="mstrack"><div class="mstop"><div><small>${M.label}</small><b>${v.toLocaleString()}${METRIC[m].unit}</b></div>
-      <button class="ghost sm" data-act="msEdit" data-pid="${esc(p.id)}" data-m="${m}">${list.length ? '단계 보상 수정' : '단계 보상 적기'}</button></div>
+      <button class="ghost sm" data-act="msEdit" data-pid="${esc(p.id)}" data-m="${k}" aria-label="${M.label} 단계 보상 ${list.length ? '수정' : '적기'}">${list.length ? '단계 보상 수정' : '단계 보상 적기'}</button></div>
     <div class="pbar big"><i style="width:${Math.floor((v % M.unit) / M.unit * 100)}%"></i></div>
     <small class="rwleft">${fmtStep(next, m)}까지 ${(next - v).toLocaleString()}${METRIC[m].unit} 남았어요</small>
     ${soon.length ? `<ul class="mslist">${soon.map(rw => `<li${rw.target === next || rw.repeat === 'every' ? ' class="next"' : ''}><b>${fmtStep(rw.target, m)}${rw.repeat === 'every' ? '마다' : ''}</b><span>${esc(rw.text)}</span></li>`).join('')}</ul>` : ''}</div>`;
@@ -1517,29 +1569,29 @@ function msRow(m, at, rw, v) {
   return `<label class="msrow"><span>${fmtStep(at, m)}${got ? '<em>받음</em>' : v >= at ? '<em>달성함</em>' : ''}</span>
     <input name="ms" data-at="${at}" maxlength="60" value="${esc(rw?.off ? '' : rw?.text || '')}" placeholder="보상 (비워 두면 없음)" autocomplete="off"${got ? ' disabled' : ''}></label>`;
 }
-function msForm(p, m) {
-  const M = MS[m], v = totalOf(p.id, m), rws = p.rewards || {}, ev = rws[msId(m, 'every')], on = ev && !ev.off;
-  const steps = [...new Set([...M.steps, ...msOf(p, m).filter(r => r.repeat !== 'every').map(r => r.target)])].sort((a, b) => a - b);
+function msForm(p, k) {
+  const M = MS[k], m = M.metric, v = msTotal(p.id, k), rws = p.rewards || {}, ev = rws[msId(k, 'every')], on = ev && !ev.off;
+  const steps = [...new Set([...M.steps, ...msOf(p, k).filter(r => r.repeat !== 'every').map(r => r.target)])].sort((a, b) => a - b);
   const passed = Math.floor(v / M.unit);
   return `<h2>${esc(p.name)}의 ${M.label} 보상</h2>
-  <form id="msForm" data-pid="${esc(p.id)}" data-m="${m}">
-    <p class="note">지금까지 모두 <b>${v.toLocaleString()}${METRIC[m].unit}</b>이에요. 받고 싶은 단계에만 보상을 적으면 돼요.</p>
+  <form id="msForm" data-pid="${esc(p.id)}" data-m="${k}">
+    <p class="note">지금까지 ${M.lang ? M.lang + '은 ' : ''}모두 <b>${v.toLocaleString()}${METRIC[m].unit}</b>이에요. 받고 싶은 단계에만 보상을 적으면 돼요.</p>
     <div class="msevery"><label>${fmtStep(M.unit, m)}마다 매번 받을 보상<input id="msEvery" maxlength="60" value="${esc(on ? ev.text : '')}" placeholder="예: 스티커 1장 (선택)" autocomplete="off"></label>
       ${!on && passed ? `<label class="check"><input type="checkbox" id="msPast">이미 지난 ${passed}번도 받을 수 있게 하기</label>` : ''}</div>
     <label>단계별 특별 보상</label>
-    <div id="msRows">${steps.map(at => msRow(m, at, rws[msId(m, at)], v)).join('')}</div>
+    <div id="msRows">${steps.map(at => msRow(m, at, rws[msId(k, at)], v)).join('')}</div>
     <button type="button" class="addline" data-act="msMore">＋ 다른 단계 추가</button>
-    <p class="note">매번 받는 보상과 단계별 보상을 둘 다 적으면 그 단계에서 함께 받아요.${m === 'books' ? " '완료'로 기록한 책을 세고, 다시 읽은 책도 1권이에요." : ' 읽은 쪽수와 집중듣기 쪽수를 모두 더해요.'}</p>
+    <p class="note">매번 받는 보상과 단계별 보상을 둘 다 적으면 그 단계에서 함께 받아요.${m === 'books' ? " '완료'로 기록한 책을 세고, 다시 읽은 책도 1권이에요." : k === 'pages-en' ? ' 영어책은 직접 읽은 쪽수와 집중듣기 쪽수를 모두 더해요.' : ' 한글책 쪽수만 더해요.'}</p>
     <div class="btns"><button type="button" class="ghost" data-act="closeSheet">취소</button><button class="primary">저장</button></div>
   </form>`;
 }
 function saveMs(f) {
-  const p = state.profiles.get(f.dataset.pid), m = f.dataset.m, U = MS[m].unit; if (!p) return;
+  const p = state.profiles.get(f.dataset.pid), k = f.dataset.m, { metric: m, type, unit: U } = MS[k]; if (!p) return;
   const rewards = { ...(p.rewards || {}) };
   const set = (key, at, text, repeat, skip = 0) => {
-    const id = msId(m, key), old = rewards[id];
+    const id = msId(k, key), old = rewards[id];
     if (!text) { if (old?.claims?.length) rewards[id] = { ...old, off: true }; else delete rewards[id]; return; } // 받은 내역은 남김
-    const base = { id, ms: true, metric: m, type: 'all', target: at, repeat, start: '', claims: [], createdAt: Date.now(), skip };
+    const base = { id, ms: true, metric: m, type, target: at, repeat, start: '', claims: [], createdAt: Date.now(), skip };
     rewards[id] = old && !old.off ? { ...old, text } : old ? { ...old, text, off: false, skip: repeat === 'every' ? Math.max(0, skip - old.claims.length) : 0 } : { ...base, text };
   };
   const rows = $$('#msRows input[name=ms]:not(:disabled)').map(i => ({ at: +i.dataset.at, text: i.value.trim() }));
@@ -1553,7 +1605,7 @@ function saveMs(f) {
     rows.push({ at, text });
   }
   for (const r of rows.filter(r => !r.text).concat(rows.filter(r => r.text))) set(r.at, r.at, r.text, 'once');
-  set('every', U, $('#msEvery').value.trim(), 'every', $('#msPast')?.checked ? 0 : Math.floor(totalOf(p.id, m) / U));
+  set('every', U, $('#msEvery').value.trim(), 'every', $('#msPast')?.checked ? 0 : Math.floor(msTotal(p.id, k) / U));
   store.put('profiles', { ...p, rewards });
   closeSheet(); render(); toast('단계 보상을 저장했어요');
 }
@@ -1589,6 +1641,7 @@ function achSnap() {
   const out = {};
   for (const p of state.profiles.values()) out[p.id] = {
     pages: totalOf(p.id, 'pages'), books: totalOf(p.id, 'books'), minutes: totalOf(p.id, 'minutes'),
+    ms: Object.fromEntries(Object.keys(MS).map(k => [k, msTotal(p.id, k)])),
     rw: Object.fromEntries(rewardsOf(p).map(rw => [rw.id, rwState(rw, p.id)])),
     ch: Object.fromEntries([...state.challenges.values()].filter(c => c.profileIds.includes(p.id)).map(c => [c.id, chDoneKeys(c, p.id)]))
   };
@@ -1599,9 +1652,9 @@ function achDiff(before) {
   for (const p of profilesSorted()) {
     const a = before[p.id], b = now[p.id]; if (!a) continue;
     const goals = [], gifts = [];
-    for (const m of ['pages', 'books']) {
-      const U = MS[m].unit, n = Math.floor(b[m] / U);
-      if (n > Math.floor(a[m] / U)) goals.push([`누적 ${fmtStep(n * U, m)}`, '달성']);
+    for (const k in MS) {
+      const { unit: U, metric, lang } = MS[k], n = Math.floor(b.ms[k] / U);
+      if (n > Math.floor(a.ms[k] / U)) goals.push([`${lang ? lang + ' ' : ''}누적 ${fmtStep(n * U, metric)}`, '달성']);
     }
     for (const id in b.ch) if (b.ch[id].some(k => !a.ch[id]?.includes(k))) {
       const c = state.challenges.get(id); goals.push([c.name, '챌린지 달성']);
@@ -1683,7 +1736,7 @@ function homeRewards(p) {
 }
 function miniReward({ rw, st }) {
   const pct = st.wait ? 100 : Math.min(100, Math.floor(st.have / rw.target * 100));
-  return `<button class="mch rw${st.wait ? ' ready' : ''}" data-act="goRw"><span class="rwt">${GIFT}<span><b>${esc(rw.text)}</b><small>${st.wait ? '받을 수 있어요!' : `${fmtVal(st.have, rw.metric)} / ${fmtVal(rw.target, rw.metric)}`}</small></span></span>
+  return `<button class="mch rw${st.wait ? ' ready' : ''}" data-act="goRw"><span class="rwt">${GIFT}<span><b>${esc(rw.text)}</b><small>${st.wait ? '받을 수 있어요!' : `${rwLang(rw)}${fmtVal(st.have, rw.metric)} / ${fmtVal(rw.target, rw.metric)}`}</small></span></span>
     <span class="pbar${st.wait ? ' ok' : ''}"><i style="width:${pct}%"></i></span></button>`;
 }
 function rewardCard(rw, st, pid) {
@@ -1692,7 +1745,7 @@ function rewardCard(rw, st, pid) {
   const showBar = !rw.ms && (rw.repeat === 'every' || !st.wait);
   return `<div class="chcard rwcard${st.wait ? ' ready' : ''}">
     <div class="chtop"><div class="rwt">${GIFT}<div><b>${esc(rw.text)}</b><small>${esc(rwGoalText(rw))}</small></div></div>
-      <button class="ghost sm" data-act="${rw.ms ? 'msEdit' : 'rwEdit'}" data-m="${esc(rw.metric)}" ${ids}>수정</button></div>
+      ${rw.ms && !msKey(rw) ? '' : `<button class="ghost sm" data-act="${rw.ms ? 'msEdit' : 'rwEdit'}" data-m="${esc(rw.ms ? msKey(rw) : rw.metric)}" ${ids}>수정</button>`}</div>
     ${st.wait ? readyBox(st.wait, 'rwClaim', ids) : ''}
     ${showBar ? `<div class="rwbar"><div class="pbar big"><i style="width:${pct}%"></i></div><b>${fmtVal(st.have, rw.metric)}<small> / ${fmtVal(rw.target, rw.metric)}</small></b></div>
       <small class="rwleft">${rw.start > today() ? `${fmtDate(rw.start)}부터 세기 시작해요` : `${st.wait || st.got ? '다음 보상' : '보상'}까지 ${fmtVal(rw.target - st.have, rw.metric)} 남았어요`}${st.got ? ` · 지금까지 ${st.got}번 받음` : ''}</small>` : ''}
@@ -1712,7 +1765,7 @@ function renderRewards() {
       ${chs.map(({ c, keys }) => `<div class="chcard rwcard ready"><div class="rwt">${GIFT}<div class="chtop"><div><b>${esc(c.reward)}</b><small>챌린지 '${esc(c.name)}'</small></div></div></div>
         ${readyBox(keys.length, 'chClaim', `data-id="${esc(c.id)}" data-pid="${esc(p.id)}"`)}</div>`).join('')}
       ${act.map(({ rw, st }) => rewardCard(rw, st, p.id)).join('')}
-      ${msTrack(p, 'pages')}${msTrack(p, 'books')}
+      ${Object.keys(MS).map(k => msTrack(p, k)).join('')}
       ${n ? `<button class="gotlink" data-act="goGot" data-pid="${esc(p.id)}">지금까지 받은 보상 ${n}개 보기 ›</button>` : ''}
     </section>`;
   }).join('')}`;
@@ -3047,7 +3100,7 @@ function updateReads(plan = planReads()) {
     ${t.gifts.length ? `<p class="note">읽은 날짜가 보상 기간 안에 있어서 받을 보상이 생겨요: ${t.gifts.map(g => `${esc(g.p.name)} 「${esc(g.rw.text)}」${g.n > 1 ? ` ${g.n}번` : ''}`).join(', ')}</p>` : ''}
     ${fresh ? `<label class="check"><input type="checkbox" id="riShelf"${ri.shelf ? ' checked' : ''}><span>처음 보는 책 ${fresh}권을 우리집 책장에도 넣기</span></label>` : ''}
     ${t.ms.length ? `<label class="check"><input type="checkbox" id="riPay"${ri.pay ? ' checked' : ''}><span>이 기록으로 지나간 누적 보상도 받기</span></label>
-      <p class="note">${t.ms.map(g => `${esc(g.p.name)} 「${esc(g.rw.text)}」${g.n > 1 ? ` ${g.n}번` : ''}`).join(', ')}. 체크하지 않으면 다음 단계부터 받아요.</p>` : ''}</div>`;
+      <p class="note">${t.ms.map(g => `${esc(g.p.name)} ${rwLang(g.rw)}「${esc(g.rw.text)}」${g.n > 1 ? ` ${g.n}번` : ''}`).join(', ')}. 체크하지 않으면 다음 단계부터 받아요.</p>` : ''}</div>`;
   const btn = $('[data-act=riDo]'), total = out.reads.length + out.fills.length;
   btn.textContent = out.reads.length || !total ? `기록 ${out.reads.length}건 넣기` : `날짜 ${total}건 채우기`; btn.disabled = !total;
 }
@@ -3682,9 +3735,9 @@ document.addEventListener('click', async e => {
       break;
     }
     // 보상
-    case 'msEdit': { const p = state.profiles.get(btn.dataset.pid); if (p) openSheet(msForm(p, btn.dataset.m)); break; }
+    case 'msEdit': { const p = state.profiles.get(btn.dataset.pid); if (p && MS[btn.dataset.m]) openSheet(msForm(p, btn.dataset.m)); break; }
     case 'msMore': {
-      const pg = $('#msForm').dataset.m === 'pages';
+      const pg = MS[$('#msForm').dataset.m].metric === 'pages';
       $('#msRows').insertAdjacentHTML('beforeend', `<div class="msrow msnew"><span><input name="msAt" type="number" inputmode="numeric" min="1" placeholder="${pg ? '15' : '700'}" aria-label="단계">${pg ? '만 쪽' : '권'}</span>
         <input name="msText" maxlength="60" placeholder="보상" aria-label="보상" autocomplete="off"></div>`);
       $('#msRows').lastElementChild.querySelector('input').focus(); break;
@@ -3699,7 +3752,7 @@ document.addEventListener('click', async e => {
       store.put('challenges', { ...c, claims: (c.claims || []).filter(x => x.id !== btn.dataset.cid) });
       render(); toast('받기 전으로 되돌렸어요'); break;
     }
-    case 'partyTest': { const p = cur(); if (p) celebrate([{ p, goals: [['누적 1만 쪽', '달성']], gifts: ['여기에 적어 둔 보상이 나와요'] }]); break; }
+    case 'partyTest': { const p = cur(); if (p) celebrate([{ p, goals: [['한글책 누적 1만 쪽', '달성']], gifts: ['여기에 적어 둔 보상이 나와요'] }]); break; }
     case 'partyClose': closeParty(); break;
     case 'partyGo': closeParty(); closeSheet(); state.view = 'stats'; state.stats.tab = 'rw'; render(); scrollTo(0, 0); break;
     case 'goRw': state.view = 'stats'; state.stats.tab = 'rw'; render(); scrollTo(0, 0); break;
@@ -3876,7 +3929,7 @@ function onSubmit(f) {
     if (end && end < start) { toast('끝나는 날이 시작일보다 빨라요'); return; }
     if (!ids.length) { toast('참여할 가족을 한 명 이상 골라 주세요'); return; }
     const old = state.challenges.get(f.dataset.id), reward = $('#chReward').value.trim();
-    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, ...(radioVal('chKind') === 'shelf' ? { shelf: true, steps: chSteps, metric: 'books', type: radioVal('chLang') || 'all' } : { shelf: false, steps: [], metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all' }), profileIds: ids, reward, rewardFrom: reward ? (old?.reward && old.rewardFrom) || today() : '' });
+    store.put('challenges', { ...(old || { id: uid(), createdAt: Date.now() }), name, unit, start, end, target, ...(radioVal('chKind') !== 'read' ? { shelf: true, shelfAll: radioVal('chKind') === 'shelfAll', steps: chSteps, metric: 'books', type: radioVal('chLang') || 'all' } : { shelf: false, shelfAll: false, steps: [], metric: radioVal('chMetric') || 'books', type: radioVal('chType') || 'all' }), profileIds: ids, reward, rewardFrom: reward ? (old?.reward && old.rewardFrom) || today() : '' });
     closeSheet(); state.view = 'stats'; state.stats.tab = 'ch'; render(); toast('챌린지를 저장했어요');
   }
   if (f.id === 'rwForm') {
@@ -3911,7 +3964,7 @@ document.addEventListener('input', e => {
   if (t.id === 'nbAr') { t.dataset.est = ''; $('#nbArMsg').textContent = ''; }
   if (t.id === 'wfIsbn' && WF && (WF.libs.length || WF.cands.length || WF.busy)) { WF.run++; Object.assign(WF, { libs: [], cands: [], busy: '', msg: '', sel: '' }); renderWF(); }
   if (/^(vf|ad|nb|er)[HM]$/.test(t.id)) durTotal(t.id.slice(0, 2));
-  if (t.id === 'chTarget' && radioVal('chKind') === 'shelf') syncChShelf();
+  if (t.id === 'chTarget' && radioVal('chKind') !== 'read') syncChShelf();
   if (t.id === 'zoomRange') { setZoom(t.value); LS.set('bf-zoom', +t.value); }
   if (t.id === 'nbTotal' || t.id === 'adTotal') { const pfx = t.id.slice(0, 2); if (radioVal(pfx + 'Status') === 'done' && !progressOfForm(pfx)) prefillRec(pfx, pfx === 'ad' ? $('#addRead')?.dataset.id : nbPick()); }
 });
@@ -3962,12 +4015,15 @@ document.addEventListener('change', async e => {
       if (!['profiles', 'books', 'reads'].every(c => Array.isArray(d[c]))) throw new Error('형식');
       if (!confirm(`프로필 ${d.profiles.length}개, 책 ${d.books.length}권, 기록 ${d.reads.length}건${d.wishes ? `, 빌릴 책 ${d.wishes.length}권` : ''}${d.challenges ? `, 챌린지 ${d.challenges.length}개` : ''}을 불러와 합칠까요?`)) return;
       for (const c of COLS) for (const o of (d[c] || [])) if (o && o.id) {
+        // 쪽수 보상을 나누기 전의 백업이면, 이미 나눈 보상이 다시 쌓이지 않게 함
+        if (c === 'profiles') for (const [k, rw] of Object.entries(o.rewards || {})) { const fix = state[c].get(o.id)?.rewards?.[k]?.fix; if (fix != null && rw && rw.fix == null) rw.fix = fix; }
         // 보상이 없던 예전 백업을 불러와도 지금 보상이 사라지지 않게 합침
         const now = state[c].get(o.id);
         if (c === 'profiles' && now) store.put(c, { ...o, ...(now.libKey ? { libKey: now.libKey } : {}), ...(now.rewards ? { rewards: { ...now.rewards, ...(o.rewards || {}) } } : {}) });
         else if (c === 'challenges' && now) store.put(c, { ...now, ...o });
         else store.put(c, o);
       }
+      if (state.mode !== 'cloud' || state.sync === 'online') splitPages();
       ensureCurrent(); render(); toast('불러왔어요');
     } catch { toast('백업 파일을 읽을 수 없어요'); }
     t.value = '';
@@ -3980,6 +4036,7 @@ document.addEventListener('visibilitychange', reviveCamera);
 store.loadLocal();
 ensureCurrent();
 const fam = LS.get('bf-family', null);
+if (!(fam && HAS_FB)) splitPages();
 if (fam && HAS_FB) {
   state.mode = 'cloud'; state.loaded = false;
   connectCloud(fam).catch(e => { console.error(e); setSync('error'); state.loaded = true; render(); toast('가족 저장소에 연결하지 못했어요'); });
